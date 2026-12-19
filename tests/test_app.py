@@ -1328,6 +1328,58 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.locator("#toast")).to_contain_text("Try a suggested question")
         expect(self.page.locator("#toast")).to_be_visible()
 
+    def test_rotation_noise_does_not_erase_armed_reps(self):
+        for fused in [True, False]:
+            self.start()
+            self.page.evaluate("""fused=>{
+              if(fused)emitPose(1100,90);
+              const values=[0,1.4,2,1.4,0,-1.4,-2,-1.4,0,1.4,2,1.4,0,0];
+              for(const base of [1200,3000])values.forEach((x,i)=>{
+                const t=base+i*80;
+                if(fused)emitPose(t,90+(i%2?.48:0));
+                emitGyro(t,i%2?6:-6,x);
+              });
+            }""", fused)
+            expect(self.page.locator("#live-status")).to_contain_text("Motion connected")
+            expect(self.page.locator("#rep-count")).to_have_text("2")
+            self.assertEqual(self.state()["active"]["phase"], "tracking")
+            if fused:
+                self.page.evaluate("""()=>{
+                  for(let t=4200;t<=6800;t+=100){emitPose(t,90);emitGyro(t,6,0)}
+                }""")
+                self.assertEqual(self.state()["active"]["phase"], "tracking")
+                self.page.evaluate("emitPose(7000,65)")
+            else:
+                self.page.evaluate("emitGyro(7000,200,12);emitGyro(7080,200,12)")
+            self.assertEqual(self.state()["active"]["phase"], "rest")
+            self.assertEqual(len(self.state()["sessions"][-1]["sets"][0]["reps"]), 2)
+            self.finish()
+            self.page.get_by_role("button", name="Close dialog").click()
+            self.navigate("Overview")
+
+    def test_settling_tolerates_rotation_noise_but_not_placement(self):
+        self.navigate("Settings")
+        self.page.get_by_role("slider", name="Rep sensitivity").press("End")
+        self.navigate("Overview")
+        for fused in [True, False]:
+            self.start(settled=False)
+            self.page.evaluate("emitGyro(1000,40,0);emitGyro(1080,40,0)")
+            self.assertTrue(self.state()["active"]["blocked"])
+            self.page.evaluate("""fused=>{
+              for(let i=0;i<18;i++){
+                const t=2000+i*80;
+                if(fused)emitPose(t,90+(i%2?.48:0));
+                emitGyro(t,fused?6:i%2?6:-6,0);
+              }
+            }""", fused)
+            self.assertFalse(self.state()["active"]["blocked"])
+            expect(self.page.locator("#rep-count")).to_have_text("0")
+            self.page.evaluate("cycle(3800)")
+            expect(self.page.locator("#rep-count")).to_have_text("1")
+            self.finish()
+            self.page.get_by_role("button", name="Close dialog").click()
+            self.navigate("Overview")
+
 class WebKitTests(BrowserTests):
     browser_name = "webkit"
 

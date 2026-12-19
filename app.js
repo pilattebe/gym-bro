@@ -329,6 +329,7 @@ function waitForSet() {
 function handleRotation(state) {
   const a = data.active;
   if (!state || !a || a.mode !== "auto" || !["tracking", "rest", "ready"].includes(a.phase)) return false;
+  if (state !== "changed" && a.phase === "tracking" && !a.blocked) return false;
   if (state === "changed" && a.phase === "tracking" && !a.blocked) {
     finishSet(true); notify("Phone tilted. Set finished. Hold still before your next set."); return true;
   }

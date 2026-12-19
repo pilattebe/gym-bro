@@ -133,7 +133,7 @@ export class RepDetector {
 export class OrientationGuard {
   constructor() { this.reset(); }
   reset() { this.pose = null; this.poseAt = null; this.disarm(); }
-  disarm() { this.armed = false; this.base = null; this.rotation = [0, 0, 0]; this.last = null; }
+  disarm() { this.armed = false; this.base = null; this.settlingPose = this.pose; this.rotation = [0, 0, 0]; this.last = null; }
   arm(t) {
     this.disarm(); this.armed = true;
     if (this.poseAt !== null && Math.abs(t - this.poseAt) <= 700) this.base = this.pose;
@@ -145,25 +145,32 @@ export class OrientationGuard {
     const [sa, ca, sb, cb, sg, cg] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b), Math.sin(g), Math.cos(g)];
     const pose = [ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
       sa * cb * cg + ca * sb * sg, ca * cb * cg - sa * sb * sg];
-    const moving = this.pose && this.angle(this.pose, pose) > 1;
     this.pose = pose; this.poseAt = timeStamp;
     if (this.armed) {
       this.base ??= pose;
       if (this.angle(this.base, pose) >= 15) return "changed";
+    } else {
+      this.settlingPose ??= pose;
+      if (this.angle(this.settlingPose, pose) >= 3) { this.settlingPose = pose; return "rotating"; }
     }
-    return moving ? "rotating" : null;
+    return null;
   }
   push(t, rate) {
     if (!Number.isFinite(t) || !rate || ![rate.alpha, rate.beta, rate.gamma].every(Number.isFinite)) return null;
     const dt = this.last === null ? 0 : t - this.last;
     this.last = t;
     if (dt < 0 || dt > 700) { this.rotation = [0, 0, 0]; return null; }
-    const rates = [rate.alpha, rate.beta, rate.gamma].map(v => Math.abs(v) >= 4 ? v : 0);
-    const moving = rates.some(v => v !== 0);
-    if (this.armed && moving) {
-      this.rotation = this.rotation.map((v, i) => v + rates[i] * dt / 1000);
-      if (Math.hypot(...this.rotation) >= 15) return "changed";
+    // Fresh fused orientation avoids accumulating gyro noise into a false tilt.
+    if (this.poseAt !== null && Math.abs(t - this.poseAt) <= 700 && (!this.armed || this.base)) {
+      this.rotation = [0, 0, 0];
+      return !this.armed && Math.hypot(rate.alpha, rate.beta, rate.gamma) >= 15 ? "rotating" : null;
     }
-    return moving ? "rotating" : null;
+    const rates = [rate.alpha, rate.beta, rate.gamma].map(v => Math.abs(v) >= 4 ? v : 0);
+    this.rotation = this.rotation.map((v, i) => v + rates[i] * dt / 1000);
+    if (Math.hypot(...this.rotation) >= (this.armed ? 15 : 3)) {
+      if (this.armed) return "changed";
+      this.rotation = [0, 0, 0]; return "rotating";
+    }
+    return null;
   }
 }
