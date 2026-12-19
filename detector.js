@@ -1,8 +1,9 @@
 // Acceleration lobes, not velocity, distance, or position. A top hold is not a rep.
 export class RepDetector {
-  constructor(onRep, onActivity = () => {}) {
-    this.onRep = onRep; this.onActivity = onActivity; this.reset();
+  constructor(onRep, onActivity = () => {}, sensitivity = 1.25) {
+    this.onRep = onRep; this.onActivity = onActivity; this.setSensitivity(sensitivity); this.reset();
   }
+  setSensitivity(value) { this.sensitivity = Number.isFinite(value) ? Math.min(2, Math.max(0.75, value)) : 1.25; }
   reset() {
     this.last = null; this.lastRep = -Infinity; this.gravity = null; this.filtered = null;
     this.bias = [0, 0, 0]; this.idleSince = null; this.idlePrevious = null;
@@ -74,10 +75,11 @@ export class RepDetector {
     const alpha = 1 - Math.exp(-dt / 35);
     this.filtered = this.filtered ? this.filtered.map((v, i) => v + alpha * (vector[i] - v)) : vector;
     vector = this.filtered;
-    if (Math.hypot(...vector) > 0.28) this.onActivity(t);
+    const scale = 1 / this.sensitivity;
+    if (Math.hypot(...vector) > 0.28 * scale) this.onActivity(t);
     if (this.axis === null) {
       const axis = vector.reduce((best, v, i) => Math.abs(v) > Math.abs(vector[best]) ? i : best, 0);
-      if (Math.abs(vector[axis]) < 0.65 || t - this.lastRep < 300) return;
+      if (Math.abs(vector[axis]) < 0.65 * scale || t - this.lastRep < 300) return;
       this.axis = axis; this.direction = Math.sign(vector[axis]); this.start = t; this.stage = 1;
     }
     if (t - this.start > 20000) { this.clearCycle(); return; }
@@ -85,12 +87,14 @@ export class RepDetector {
     if (this.stage === 1) this.peak = Math.max(this.peak, Math.abs(v));
     const quiet = Math.abs(v) < 0.18;
     if (this.stage === 1) {
-      if (v < -0.22) {
+      if (v < -0.22 * scale) {
         this.lobeSince ??= t;
         if (t - this.lobeSince >= 50) { this.stage = 2; this.lobeSince = null; }
       } else this.lobeSince = null;
     } else if (this.stage === 2) {
-      if (quiet) {
+      const returning = this.held && !this.returnStarted && v < -0.18 * scale;
+      const braking = (!this.held || this.returnStarted) && v > (this.held ? 0.18 * scale : Math.max(0.35 * scale, this.peak * 0.3));
+      if (quiet && !returning && !braking) {
         this.quietSince ??= t;
         if (this.returnStarted && Math.hypot(...vector) < 0.1) {
           this.finishSince ??= t;
@@ -101,11 +105,11 @@ export class RepDetector {
         this.finishSince = null;
         this.quietSince = null;
         if (this.held && !this.returnStarted) {
-          if (v < -0.18) {
+          if (v < -0.18 * scale) {
             this.lobeSince ??= t;
             if (t - this.lobeSince >= 70) { this.returnStarted = true; this.lobeSince = null; }
           } else this.lobeSince = null;
-        } else if (v > (this.held ? 0.18 : Math.max(0.35, this.peak * 0.3))) {
+        } else if (v > (this.held ? 0.18 * scale : Math.max(0.35 * scale, this.peak * 0.3))) {
           this.lobeSince ??= t;
           if (t - this.lobeSince >= 80) { this.stage = 3; this.lobeSince = null; }
         } else this.lobeSince = null;
@@ -118,9 +122,48 @@ export class RepDetector {
             this.stage = 2; this.held = true; this.returnStarted = false; this.lobeSince = null;
           }
         }
-      } else if (v < -0.22) {
+      } else if (v < -0.22 * scale) {
         this.stage = 2; this.lobeSince = null; this.quietSince = null;
       } else this.quietSince = null;
     }
+
+  }
+}
+
+export class OrientationGuard {
+  constructor() { this.reset(); }
+  reset() { this.pose = null; this.poseAt = null; this.disarm(); }
+  disarm() { this.armed = false; this.base = null; this.rotation = [0, 0, 0]; this.last = null; }
+  arm(t) {
+    this.disarm(); this.armed = true;
+    if (this.poseAt !== null && Math.abs(t - this.poseAt) <= 700) this.base = this.pose;
+  }
+  angle(a, b) { return 2 * Math.acos(Math.min(1, Math.abs(a.reduce((n, v, i) => n + v * b[i], 0)))) * 180 / Math.PI; }
+  poseChange({ alpha, beta, gamma, timeStamp }) {
+    if (![alpha, beta, gamma, timeStamp].every(Number.isFinite)) return null;
+    const [a, b, g] = [alpha, beta, gamma].map(v => v * Math.PI / 360);
+    const [sa, ca, sb, cb, sg, cg] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b), Math.sin(g), Math.cos(g)];
+    const pose = [ca * sb * cg - sa * cb * sg, ca * cb * sg + sa * sb * cg,
+      sa * cb * cg + ca * sb * sg, ca * cb * cg - sa * sb * sg];
+    const moving = this.pose && this.angle(this.pose, pose) > 1;
+    this.pose = pose; this.poseAt = timeStamp;
+    if (this.armed) {
+      this.base ??= pose;
+      if (this.angle(this.base, pose) >= 15) return "changed";
+    }
+    return moving ? "rotating" : null;
+  }
+  push(t, rate) {
+    if (!Number.isFinite(t) || !rate || ![rate.alpha, rate.beta, rate.gamma].every(Number.isFinite)) return null;
+    const dt = this.last === null ? 0 : t - this.last;
+    this.last = t;
+    if (dt < 0 || dt > 700) { this.rotation = [0, 0, 0]; return null; }
+    const rates = [rate.alpha, rate.beta, rate.gamma].map(v => Math.abs(v) >= 4 ? v : 0);
+    const moving = rates.some(v => v !== 0);
+    if (this.armed && moving) {
+      this.rotation = this.rotation.map((v, i) => v + rates[i] * dt / 1000);
+      if (Math.hypot(...this.rotation) >= 15) return "changed";
+    }
+    return moving ? "rotating" : null;
   }
 }

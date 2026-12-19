@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765"
 KEY = "gym-bro-v1"
+PHONE_VIEWPORTS = [(402, 681, 0, 0, 0), (402, 874, 62, 34, 0), (756, 352, 0, 0, 0), (874, 402, 0, 21, 62)]
 SENSOR_INIT = """
 Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});
 window.DeviceMotionEvent = class {
@@ -36,6 +37,18 @@ window.cycle = (base=1000, axis=0) => {
   });
 };
 window.settle = (base=0) => Array.from({length:11},(_,i)=>emitMotion(base+i*100,0));
+window.emitPose = (t, beta, alpha=0, gamma=0) => {
+  const e=new Event('deviceorientation');
+  for(const [key,value] of Object.entries({timeStamp:t,alpha,beta,gamma}))Object.defineProperty(e,key,{value});
+  dispatchEvent(e);
+};
+window.emitGyro = (t, beta, x=3) => {
+  const e=new Event('devicemotion');
+  Object.defineProperty(e,'timeStamp',{value:t});
+  Object.defineProperty(e,'rotationRate',{value:{alpha:0,beta,gamma:0}});
+  Object.defineProperty(e,'acceleration',{value:{x,y:0,z:0}});
+  dispatchEvent(e);
+};
 """
 
 class BrowserTests(unittest.TestCase):
@@ -44,7 +57,7 @@ class BrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
-        cls.browser = getattr(cls.playwright, cls.browser_name).launch()
+        cls.browser = getattr(cls.playwright, cls.browser_name).launch(headless=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -52,7 +65,8 @@ class BrowserTests(unittest.TestCase):
         cls.playwright.stop()
 
     def setUp(self):
-        self.context = self.browser.new_context(viewport={"width": 393, "height": 852}, device_scale_factor=1, is_mobile=True, has_touch=True, reduced_motion="reduce")
+        phone = {k: v for k, v in self.playwright.devices["iPhone 17 Pro"].items() if k != "default_browser_type"}
+        self.context = self.browser.new_context(**phone, reduced_motion="reduce")
         self.context.add_init_script(SENSOR_INIT)
         self.page = self.context.new_page()
         self.errors = []
@@ -69,6 +83,13 @@ class BrowserTests(unittest.TestCase):
 
     def navigate(self, name):
         self.page.locator(".mobile-nav").get_by_role("button", name=name, exact=True).click()
+
+    def phone_viewport(self, width, height, top, bottom, side):
+        self.page.set_viewport_size({"width": width, "height": height})
+        self.page.evaluate("""insets=>{
+          for(const [side,value] of Object.entries(insets))document.documentElement.style.setProperty('--safe-'+side,value+'px');
+          scrollTo(0,0);
+        }""", {"top": top, "bottom": bottom, "left": side, "right": side})
 
     def start(self, rest=60, manual=False, target=10, settled=True):
         self.page.get_by_role("button", name="Start a workout", exact=True).click()
@@ -92,10 +113,10 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(len(self.state()["exercises"]), 29)
         self.assertEqual(self.page.evaluate("window.permissionRequests || 0"), 0)
         self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
-        for width, height in [(1440, 1000), (393, 852), (375, 667)]:
-            self.page.set_viewport_size({"width": width, "height": height})
+        for viewport in PHONE_VIEWPORTS:
+            self.phone_viewport(*viewport)
             self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
-        self.page.set_viewport_size({"width": 1440, "height": 1000})
+        self.phone_viewport(*PHONE_VIEWPORTS[0])
         self.page.screenshot(path=str(ROOT / f"tests/overview-{self.browser_name}.png"), full_page=True)
 
     def test_exercise_crud_persistence(self):
@@ -159,7 +180,7 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Increase load", exact=True).click()
         self.assertEqual(self.state()["sessions"][0]["sets"][0]["load"], 42.5)
         self.page.get_by_role("button", name="Resume", exact=True).click()
-        self.page.evaluate("cycle(20000,2)")
+        self.page.evaluate("settle(18000);cycle(20000,2)")
         expect(self.page.locator("#rep-count")).to_have_text("1")
         self.finish()
         saved = self.state()
@@ -467,16 +488,19 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(len(self.state()["exercises"]), 29)
 
     def test_live_controls_no_scroll_portrait_landscape(self):
-        self.start()
-        for width, height in [(393, 852), (375, 667), (852, 393)]:
-            self.page.set_viewport_size({"width": width, "height": height})
+        self.start(manual=True)
+        for width, height, top, bottom, side in PHONE_VIEWPORTS:
+            self.phone_viewport(width, height, top, bottom, side)
             for name in ["Pause", "Finish set", "Finish workout", "Increase load", "Decrease load"]:
                 box = self.page.get_by_role("button", name=name, exact=False).bounding_box()
                 self.assertIsNotNone(box)
-                self.assertLessEqual(box["y"] + box["height"], height, f"{name} at {width}x{height}")
+                self.assertGreaterEqual(box["y"], top)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom, f"{name} at {width}x{height}")
                 self.assertGreaterEqual(box["height"], 44, name)
             self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
-        self.page.set_viewport_size({"width": 393, "height": 852})
+        self.phone_viewport(*PHONE_VIEWPORTS[0])
         self.page.screenshot(path=str(ROOT / f"tests/live-{self.browser_name}.png"), full_page=True)
 
     def test_offline_shell_and_no_app_uploads(self):
@@ -563,7 +587,7 @@ class BrowserTests(unittest.TestCase):
             self.page.evaluate("(t)=>emitMotion(t,0)", 2200 + i * 100)
             self.page.wait_for_timeout(100)
         self.assertEqual(self.state()["active"]["phase"], "rest")
-        self.page.evaluate("cycle(7000)")
+        self.page.evaluate("settle(5800);cycle(7000)")
         expect(self.page.locator("#rep-count")).to_have_text("1")
         self.assertEqual(self.state()["active"]["setIndex"], 1)
         self.assertEqual(self.page.evaluate("permissionRequests"), 1)
@@ -731,11 +755,14 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.get_by_role("button", name="Accept", exact=True)).to_be_visible()
         self.page.get_by_role("button", name="Resume", exact=True).click()
-        for width, height in [(375, 667), (393, 852), (852, 393)]:
-            self.page.set_viewport_size({"width": width, "height": height})
+        for width, height, top, bottom, side in PHONE_VIEWPORTS:
+            self.phone_viewport(width, height, top, bottom, side)
             for name in ["UP", "Pause", "Finish set", "Finish workout", "Accept", "Decline", "Voice yes / no"]:
                 box = self.page.get_by_role("button", name=name, exact=False).bounding_box()
-                self.assertLessEqual(box["y"] + box["height"], height, f"{name} at {width}x{height}")
+                self.assertGreaterEqual(box["y"], top)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom, f"{name} at {width}x{height}")
                 self.assertGreaterEqual(box["height"], 44)
             self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
 
@@ -1019,7 +1046,7 @@ class BrowserTests(unittest.TestCase):
         }""")
         expect(self.page.locator("#rep-count")).to_have_text("1")
         self.page.get_by_role("button", name="Finish set", exact=False).click()
-        self.page.evaluate("smoothCycle(7000)")
+        self.page.evaluate("settle(5000);smoothCycle(7000)")
         expect(self.page.locator("#rep-count")).to_have_text("1")
         self.assertEqual(self.state()["active"]["setIndex"], 1)
 
@@ -1048,6 +1075,94 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(run["held"], 0)
             self.assertEqual(run["complete"], 1)
             self.assertEqual(run["afterGap"], 1)
+
+    def test_gyro_tilt_ends_set_before_removal_can_count_reps(self):
+        self.start()
+        self.page.evaluate("cycle(1200)")
+        self.page.evaluate("emitGyro(2500,250);emitGyro(2580,250)")
+        state = self.state()
+        self.assertEqual(state["active"]["phase"], "rest")
+        self.assertTrue(state["active"]["orientationStop"])
+        self.assertTrue(state["active"]["blocked"])
+        self.assertEqual(len(state["sessions"][0]["sets"][0]["reps"]), 1)
+        expect(self.page.locator("#live-status")).to_contain_text("Phone tilted")
+        self.page.evaluate("emitGyro(2660,250);cycle(3000)")
+        self.assertEqual(len(self.state()["sessions"][0]["sets"]), 1)
+        self.assertEqual(len(self.state()["sessions"][0]["sets"][0]["reps"]), 1)
+        expect(self.page.get_by_role("button", name="Finish workout", exact=True)).to_be_visible()
+        self.finish()
+
+    def test_fused_orientation_anchors_only_after_initial_stillness(self):
+        self.start(settled=False)
+        self.page.evaluate("emitPose(100,30);emitGyro(200,200)")
+        self.assertFalse(self.state()["sessions"][0]["sets"][0]["finished"])
+        self.page.evaluate("""()=>{
+          for(let t=1000;t<=2000;t+=100){emitPose(t,90);emitMotion(t,0);}
+          cycle(2200);
+        }""")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.page.evaluate("emitPose(3500,65)")
+        self.assertEqual(self.state()["active"]["phase"], "rest")
+        self.assertTrue(self.state()["active"]["orientationStop"])
+        self.page.evaluate("emitPose(3600,45);emitPose(3700,25)")
+        self.assertEqual(len(self.state()["sessions"][0]["sets"]), 1)
+
+    def test_every_new_auto_set_requires_stillness(self):
+        self.start()
+        self.page.evaluate("cycle(1200)")
+        self.page.get_by_role("button", name="Finish set", exact=False).click()
+        expect(self.page.locator("#live-status")).to_contain_text("Hold the phone still")
+        self.page.evaluate("cycle(3000)")
+        self.assertEqual(self.state()["active"]["setIndex"], 0)
+        self.page.evaluate("settle(4500);cycle(6000)")
+        self.assertEqual(self.state()["active"]["setIndex"], 1)
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.page.get_by_role("button", name="Pause", exact=True).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
+        self.page.evaluate("cycle(8000)")
+        self.assertTrue(self.state()["active"]["blocked"])
+        self.assertEqual(self.state()["active"]["elapsed"], 0)
+        expect(self.page.locator("#rep-count")).to_have_text("0")
+        self.page.evaluate("settle(9500);cycle(11000)")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+
+    def test_sensitivity_slider_changes_weak_reps_but_preserves_guards(self):
+        self.navigate("Settings")
+        slider = self.page.get_by_role("slider", name="Rep sensitivity")
+        slider.press("End")
+        self.assertEqual(self.state()["settings"]["sensitivity"], 2)
+        expect(self.page.locator("#sensitivity-value")).to_have_text("2.00x")
+        slider.press("Home")
+        self.page.reload()
+        self.navigate("Settings")
+        expect(slider).to_have_value("0.75")
+        result = self.page.evaluate("""async()=>{
+          const {RepDetector}=await import('./detector.js');
+          const {validate,migrate}=await import('./store.js');
+          const weak=[0,.55,.6,.55,0,-.55,-.6,-.55,0,.55,.6,.55,0,...Array(8).fill(0)];
+          const rebound=[0,2.5,3,2,0,-2.5,-3,-1.5,0,.35,.5,0,...Array(12).fill(0),
+            -.45,-.65,-.65,-.45,0,.4,.65,.65,.4,0,...Array(7).fill(0)];
+          const run=(sensitivity,values)=>{
+            const reps=[],d=new RepDetector(r=>reps.push(r),()=>{},sensitivity);
+            values.forEach((x,i)=>d.push({t:1000+i*80,x,y:0,z:0}));
+            return reps.length;
+          };
+          const data=JSON.parse(localStorage.getItem('gym-bro-v1'));
+          let rejected=0;
+          for(const value of [.5,2.5,'high']){
+            const invalid=structuredClone(data);invalid.settings.sensitivity=value;
+            try{validate(invalid)}catch{rejected++}
+          }
+          delete data.settings.sensitivity;
+          return {weak:[.75,1.25,2].map(s=>run(s,weak)),rebound:run(2,rebound),
+            noise:run(2,Array.from({length:100},(_,i)=>Math.sin(i)*.15)),
+            rejected,migrated:migrate(validate(data)).settings.sensitivity};
+        }""")
+        self.assertEqual(result["weak"], [0, 1, 1])
+        self.assertEqual(result["rebound"], 1)
+        self.assertEqual(result["noise"], 0)
+        self.assertEqual(result["rejected"], 3)
+        self.assertEqual(result["migrated"], 1.25)
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

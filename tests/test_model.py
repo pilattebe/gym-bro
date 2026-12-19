@@ -41,9 +41,10 @@ class RealModelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
+        phone = {k: v for k, v in cls.playwright.devices["iPhone 17 Pro"].items() if k != "default_browser_type"}
         cls.context = cls.playwright.chromium.launch_persistent_context(
             str(ROOT / ".tools/model-browser-profile"),
-            headless=False, args=["--enable-unsafe-webgpu", "--use-angle=metal"],
+            headless=True, args=["--enable-unsafe-webgpu", "--use-angle=metal"], **phone,
         )
         cls.page = cls.context.new_page()
         cls.requests = []
@@ -208,9 +209,9 @@ class RealModelTests(unittest.TestCase):
         page = self.context.new_page()
         try:
             page.goto(URL + "#auto-coach")
-            page.locator(".sidebar").get_by_role("button", name="Coach", exact=True).click()
+            page.locator(".mobile-nav").get_by_role("button", name="Coach", exact=True).click()
             expect(page.locator(".coach-chat .badge")).to_have_text("ON-DEVICE", timeout=180000)
-            page.locator(".sidebar").get_by_role("button", name="Overview", exact=True).click()
+            page.locator(".mobile-nav").get_by_role("button", name="Overview", exact=True).click()
             page.get_by_role("button", name="Start a workout", exact=True).click()
             page.locator("dialog").get_by_role("button", name="Start Chest Press", exact=True).click()
             page.get_by_label("Rep input mode").select_option("manual")
@@ -222,9 +223,13 @@ class RealModelTests(unittest.TestCase):
             page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).sessions[0].sets[0].coach.status === 'ready'",
                                    timeout=120000)
             expect(page.locator("#set-advice")).to_contain_text("Hold load")
+            page.get_by_role("button", name="Finish workout", exact=True).click()
+            page.get_by_label("How difficult was it?").select_option("5")
+            page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
+            page.get_by_role("button", name="Close dialog").click()
             self.context.set_offline(True)
             page.reload()
-            page.locator(".sidebar").get_by_role("button", name="Coach", exact=True).click()
+            page.locator(".mobile-nav").get_by_role("button", name="Coach", exact=True).click()
             expect(page.locator(".coach-chat .badge")).to_have_text("ON-DEVICE", timeout=180000)
         finally:
             self.context.set_offline(False)

@@ -8,7 +8,7 @@ export function defaults() {
     version: 1,
     catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES),
     sessions: [], active: null, conversation: [], plan: [],
-    settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, voice: false, spokenVoice: "", coachAutoLoad: true,
+    settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, sensitivity: 1.25, voice: false, spokenVoice: "", coachAutoLoad: true,
       events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
   };
 }
@@ -88,6 +88,7 @@ export function validate(data) {
   const p = data.settings;
   assert(p && bounds(p.volume, 0, 1) && text(p.instructions) && text(p.goals), "Invalid preferences.");
   assert(p.spokenVoice === undefined || text(p.spokenVoice, 2000), "Invalid spoken voice.");
+  assert(p.sensitivity === undefined || bounds(p.sensitivity, 0.75, 2), "Invalid rep sensitivity.");
   for (const k of ["muted", "tones", "speech", "background"]) assert(typeof p[k] === "boolean", "Invalid audio preferences.");
   for (const k of ["start", "set", "rest", "target", "coach"]) assert(typeof p.events?.[k] === "boolean", "Invalid cue preferences.");
   assert(p.mode === undefined || ["auto", "manual"].includes(p.mode), "Invalid input mode.");
@@ -104,6 +105,7 @@ export function validate(data) {
     assert(a.mode === undefined || ["auto", "manual"].includes(a.mode), "Invalid active input mode.");
     assert(a.manualPhase === undefined || ["up", "down"].includes(a.manualPhase), "Invalid manual stroke.");
     assert(a.idleMs === undefined || bounds(a.idleMs, 0, 86400000), "Invalid inactivity timer.");
+    assert(a.orientationStop === undefined || typeof a.orientationStop === "boolean", "Invalid orientation recovery state.");
   }
   return data;
 }

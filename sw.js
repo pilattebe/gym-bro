@@ -1,4 +1,4 @@
-const CACHE = "gym-bro-shell-v6";
+const CACHE = "gym-bro-shell-v7";
 const RUNTIME_CACHE = "gym-bro-runtime-v2";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./store.js", "./detector.js", "./audio.js", "./coach.js", "./catalog.js", "./model-worker.js", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png", "./icon-maskable.png"];
 self.addEventListener("install", event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting())); });

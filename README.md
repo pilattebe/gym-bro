@@ -40,13 +40,19 @@ uv run tests/test_app.py
 
 This checkout also has a project-local `uv` at `.tools/bin/uv`; use that path if `uv` is not on your PATH.
 
-Tests exercise Chromium and WebKit, every catalog edit/setup button, screen controls, synthetic motion, manual UP/DOWN, inactivity, automatic rest transitions, pause/recovery, corrections, backups, offline use, and voice decisions. No sensor simulation certifies accuracy on a real phone.
+All browser tests are headless and use the Playwright iPhone 17 Pro profile. Portrait Safari's usable viewport is 402 × 681, not the full 402 × 874 screen. Layout checks also cover installed portrait and iPhone 17 Pro landscape dimensions, with emulated notch/home-indicator safe areas. No desktop or other-phone dimensions are used.
+
+Tests exercise Chromium and WebKit, every catalog edit/setup button, screen controls, synthetic acceleration/gyro/orientation, manual UP/DOWN, inactivity, recovery, corrections, backups, offline use, and voice decisions. No sensor simulation certifies accuracy on a real phone.
 
 ## Hands-free workouts
 
 The grouped library contains all 29 movements in `exercises.txt`. Matrix load/increment defaults are editable estimates (4.54, 6.80 or 9.07 kg), not a claim that every Basic-Fit machine has the same stack. Assisted machines show assistance: reducing that number makes the exercise harder.
 
-Automatic tracking first waits for one continuous second of stillness, ignoring movements while placing the phone in its holder. Set timing starts only when armed. Resume repeats this gate; ordinary hands-free next sets do not. Gravity-only sensors use stable gravity readings, and missing samples cannot satisfy the gate.
+Automatic tracking waits for one continuous second of stillness before every set, ignoring holder movements. The next set's elapsed time remains stopped until armed. Recovery can satisfy this check before a rep starts the next set; tapping Resume checks again. Gravity-only sensors use stable gravity readings, and missing samples or detected rotation cannot satisfy the gate.
+
+After arming, fused phone orientation and gyro rotation detect roughly 15 degrees of change from the settled starting pose. Rotation is processed before rep acceleration: removal movements are suppressed, the set finishes into recovery, and another stillness check is required. Starting pose and gyro samples are kept only in memory. Motion/manual fallback still works if orientation sensors are unavailable; automatic tilt recovery cannot be guaranteed without usable sensor data.
+
+Settings → Rep sensitivity autosaves a 0.75x–2.00x slider, with a more sensitive 1.25x default. Higher sensitivity lowers movement thresholds without weakening stillness, duration, or relative-peak rebound guards. It can admit more noise; adjust it for your actual machine and phone.
 
 The `fix/smooth-rep-detection` branch recalibrates small acceleration offsets after stable idle readings between cycles. It does not integrate velocity, so this is bias correction rather than a true zero-velocity update. After a recognized top hold and sustained return, 200ms of near-zero filtered acceleration can complete a smooth rep without a strong final braking lobe. A top hold alone still does not count; gaps and partial cycles are rejected. Quiet acceleration alone cannot prove a phone is stationary, and physical-phone accuracy remains unverified.
 
@@ -74,7 +80,7 @@ Plans use model-selected exercises with saved loads, targets and rests. Regularl
 
 Voice yes/no and dictation require separate consent because browser speech recognition may use its provider's servers. Accept/Decline and text remain available.
 
-Run actual hardware-GPU inference tests (opens Chromium on macOS, caches models under ignored `.tools/`):
+Run actual hardware-GPU inference tests (headless Chromium with the iPhone 17 Pro profile on macOS, caches models under ignored `.tools/`):
 
 ```sh
 .tools/bin/uv run tests/test_model.py
@@ -84,7 +90,7 @@ These tests use real model outputs and fake successful/missed-target histories, 
 
 ## Required hardware release gate
 
-**Target-phone sensors, microphone and mobile GPU compatibility remain unverified on physical phones.** Real inference (float16/float32), automatic loading and offline reuse passed on the Mac's Metal GPU. Start phone checks with iPhone 17 Pro/current iOS Safari, then current/previous-generation Pixel/current Android Chrome, and immediately previous-generation iPhone Pro. Verify:
+**Target-phone sensors, microphone and mobile GPU compatibility remain unverified on physical phones.** Real inference (float16/float32), automatic loading and offline reuse are tested on the Mac's Metal GPU in headless mobile emulation, not an iPhone GPU. Physical checks should use iPhone 17 Pro/current iOS Safari. Verify:
 
 - Permission granted/denied, missing sensor streams, orientation changes, background/resume, app installation, and interrupted-session recovery.
 - First complete rep, fast/slow cycles, top holds/rebounds, incomplete movements, noisy handling, inactivity, rest transitions, and accuracy across the library. The uncalibrated acceleration heuristic may need adjustment based on these results; it is not a universal or clinically accurate counter.

@@ -1,6 +1,6 @@
 import { KEY, uid, defaults, load, validate, migrate, merge, recap, bounds } from "./store.js";
 import { GROUPS } from "./catalog.js";
-import { RepDetector } from "./detector.js";
+import { RepDetector, OrientationGuard } from "./detector.js";
 import { AudioCues } from "./audio.js";
 import { LocalCoach } from "./coach.js";
 
@@ -14,6 +14,7 @@ let pendingCoachMessage = null;
 let librarySearch = "", libraryGroup = "", lastMovement = 0, lastSample = null, motionGranted = false;
 let manualStarted = 0, wakeLock = null, voiceWanted = false, voiceRestart = null;
 const coachJobs = new Set();
+const orientation = new OrientationGuard();
 const app = document.querySelector("#app"), dialog = document.querySelector("#dialog");
 const coach = new LocalCoach(), audio = new AudioCues(data.settings);
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -175,6 +176,7 @@ function settingsPage() {
   const p = data.settings;
   return `${heading("MAKE IT YOURS", "Less friction. More focus.", "Preferences, privacy, and the things that keep you moving.")}
     <div class="settings-grid"><form id="settings-form" class="panel settings-panel"><h2>Hands-free tracking</h2><label class="field">Rep input mode<select name="mode"><option value="auto" ${p.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${p.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label><label class="field">Finish set after inactivity (seconds)<input name="inactivity" type="number" min="0" max="30" step="any" value="${p.inactivity}"></label><p class="fine-print">Default: 3 seconds of stillness after a rep. Set 0 to disable. Pause also ends the set. Recovery counts upward until Resume or a completed rep starts the next set; the rest target is only a suggestion. The exercise never ends automatically; 6/5 and beyond are allowed. Keep the app visible and the phone securely attached.</p>
+    <label class="field">Rep sensitivity<input id="sensitivity" name="sensitivity" type="range" min="0.75" max="2" step="0.05" value="${p.sensitivity}"><output id="sensitivity-value" for="sensitivity">${p.sensitivity.toFixed(2)}x</output></label><p class="fine-print">Default: 1.25x, slightly more sensitive than the original detector. Higher catches smaller movements but can count more noise. Stillness and rebound safeguards remain active. Tilting the phone out of its holder ends the set; hold it still for 1 second before every new set.</p>
     <h2>Audio & cues</h2><p>Enable audio with a tap. Visual controls always work.</p>
     ${toggle("muted", "Mute all app audio", p.muted)}${toggle("tones", "Short tones", p.tones)}${toggle("speech", "Spoken cues", p.speech)}${toggle("background", "App background focus tone", p.background)}
     <label class="field">Volume<input type="range" name="volume" min="0" max="1" step="0.05" value="${p.volume}"></label><label class="field">Spoken voice<select name="spokenVoice" id="spoken-voice">${voiceOptions()}</select></label><p class="fine-print">Only voices exposed by this browser can be selected. Download enhanced voices in iPhone Accessibility speech settings, then reopen the app. Some downloaded voices may not be available to Safari. Voices marked online may use the browser's speech provider.</p><fieldset><legend>Play cues for</legend>${Object.entries({start:"Workout start",set:"Set completion",rest:"Rest completion",target:"Target milestone",coach:"Coach messages"}).map(([k, label]) => toggle(`event-${k}`, label, p.events[k])).join("")}</fieldset><p class="fine-print">App-controlled background audio ducks during cues and smoothly restores. Gym Bro cannot control music or audio in other apps.</p><button type="button" class="button secondary" data-action="test-audio">Enable & test audio</button>
@@ -247,7 +249,11 @@ function makeSet(v) { return { id: uid(), target: v.target, load: v.load, rest: 
 function requestMotion() {
   if (!window.isSecureContext) return Promise.resolve("insecure");
   if (!window.DeviceMotionEvent) return Promise.resolve("unsupported");
-  try { return typeof DeviceMotionEvent.requestPermission === "function" ? DeviceMotionEvent.requestPermission() : Promise.resolve("granted"); }
+  try {
+    const motion = typeof DeviceMotionEvent.requestPermission === "function" ? DeviceMotionEvent.requestPermission() : Promise.resolve("granted");
+    if (typeof window.DeviceOrientationEvent?.requestPermission === "function") DeviceOrientationEvent.requestPermission().catch(() => {});
+    return motion;
+  }
   catch { return Promise.resolve("denied"); }
 }
 async function handlePermission(promise) {
@@ -271,7 +277,7 @@ const detector = new RepDetector(event => {
   a.elapsed = Math.max(a.elapsed, at);
   set.duration = a.elapsed;
   recordRep(at, event.duration, "motion");
-}, () => { lastMovement = performance.now(); if (data.active) data.active.idleMs = 0; });
+}, () => { lastMovement = performance.now(); if (data.active) data.active.idleMs = 0; }, data.settings.sensitivity);
 function recordRep(at, duration, source) {
   const set = currentSet(), a = data.active;
   if (!a || a.phase !== "tracking" || set.finished) return;
@@ -299,16 +305,43 @@ function manualStroke() {
   save(); render();
 }
 function startSensor() {
-  detector.reset(); detector.waitForStillness(); detectorOrigin = null; segmentElapsed = data.active.elapsed;
+  orientation.reset(); waitForSet();
   sensorSeen = 0; sensorStarted = performance.now(); streamState = "waiting";
   data.active.blocked = true; lastTick = lastMovement = performance.now(); lastSample = null;
   window.removeEventListener("devicemotion", motion);
   window.addEventListener("devicemotion", motion);
+  window.removeEventListener("deviceorientation", phoneOrientation);
+  window.addEventListener("deviceorientation", phoneOrientation);
   save(); render();
 }
+function waitForSet() {
+  detector.reset(); detector.setSensitivity(data.settings.sensitivity); detector.waitForStillness();
+  orientation.disarm(); detectorOrigin = null; segmentElapsed = data.active.elapsed;
+  data.active.blocked = true; data.active.idleMs = 0; streamState = "settling";
+  lastMovement = performance.now();
+}
+function handleRotation(state) {
+  const a = data.active;
+  if (!state || !a || a.mode !== "auto" || !["tracking", "rest", "ready"].includes(a.phase)) return false;
+  if (state === "changed" && a.phase === "tracking" && !a.blocked) {
+    finishSet(true); notify("Phone tilted. Set finished. Hold still before your next set."); return true;
+  }
+  if (a.blocked || a.phase !== "tracking") {
+    detector.waitForStillness(); orientation.disarm(); detectorOrigin = null;
+    a.blocked = true; streamState = "settling";
+  } else detector.clearCycle();
+  lastMovement = performance.now(); a.idleMs = 0; updateLive(); return true;
+}
+function phoneOrientation(event) { handleRotation(orientation.poseChange(event)); }
 function motion(event) {
   const a = data.active;
   if (!a || a.mode !== "auto" || !["tracking", "rest", "ready"].includes(a.phase)) return;
+  if (!Number.isFinite(event.timeStamp)) return;
+  const rotation = orientation.push(event.timeStamp, event.rotationRate);
+  if (rotation) {
+    sensorSeen = performance.now();
+    if (handleRotation(rotation)) return;
+  }
   const direct = event.acceleration, fallback = event.accelerationIncludingGravity;
   const source = direct && [direct.x, direct.y, direct.z].every(Number.isFinite) ? direct : fallback;
   if (!source || ![source.x, source.y, source.z].every(Number.isFinite) || !Number.isFinite(event.timeStamp)) return;
@@ -319,6 +352,7 @@ function motion(event) {
   if (!wasArmed) {
     detector.push({ t: event.timeStamp, x: source.x, y: source.y, z: source.z, gravity: source !== direct });
     if (!detector.armed) { streamState = "settling"; updateLive(); return; }
+    orientation.arm(event.timeStamp);
     lastMovement = sensorSeen;
   }
   if (detectorOrigin === null) {
@@ -330,7 +364,10 @@ function motion(event) {
   if (a.phase === "tracking" && currentSet().reps.length && data.settings.inactivity > 0
     && a.idleMs >= data.settings.inactivity * 1000) finishSet();
 }
-function stopSensor() { window.removeEventListener("devicemotion", motion); detector.reset(); detectorOrigin = null; lastSample = null; }
+function stopSensor() {
+  window.removeEventListener("devicemotion", motion); window.removeEventListener("deviceorientation", phoneOrientation);
+  detector.reset(); orientation.reset(); detectorOrigin = null; lastSample = null;
+}
 function tick() {
   const now = performance.now(), delta = now - lastTick; lastTick = now;
   const a = data.active; if (!a) return;
@@ -356,8 +393,8 @@ function updateLive() {
   const a = data.active, set = currentSet(), rest = ["rest", "ready"].includes(a.phase) || (a.phase === "paused" && set.finished);
   const status = document.querySelector("#live-status");
   if (status) {
-    status.classList.toggle("warning", a.blocked && !rest);
-    status.textContent = a.phase === "paused" ? "Tracking suspended. Timers, motion, voice and audio stopped. Tap Resume when ready." : a.mode === "auto" && a.blocked ? streamState === "settling" ? "Hold the phone still for 1 second. Mounting movements are ignored." : "Waiting for motion data. Manual fallback is available." : rest ? "Pause / rest. Tap Resume or finish one rep to start the next set." : a.mode === "manual" ? streamState : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
+    status.classList.toggle("warning", a.blocked);
+    status.textContent = a.phase === "paused" ? "Tracking suspended. Timers, motion, voice and audio stopped. Tap Resume when ready." : a.mode === "auto" && a.blocked ? streamState === "settling" ? `${a.orientationStop ? "Phone tilted. Set finished. " : ""}Hold the phone still for 1 second before counting. Handling movements are ignored.` : "Waiting for motion data. Manual fallback is available." : rest ? "Pause / rest. Tap Resume or finish one rep to start the next set." : a.mode === "manual" ? streamState : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
   }
   const count = document.querySelector("#rep-count"); if (count) count.textContent = rest ? time(Math.floor(set.restTaken || 0) * 1000) : set.reps.length;
   const elapsed = document.querySelector("#elapsed"); if (elapsed) elapsed.textContent = time(a.elapsed);
@@ -379,12 +416,13 @@ async function resume() {
   if (data.active?.phase === "rest" && currentSet().finished) nextSet();
   requestWakeLock();
 }
-function finishSet() {
+function finishSet(orientationStop = false) {
   if (!data.active || currentSet().finished) return;
   const a = data.active, set = currentSet();
   set.duration = a.elapsed; set.finished = true; a.phase = "rest"; a.restRemaining = a.rest; a.manualPhase = "up";
+  a.orientationStop = orientationStop;
   lastTick = performance.now();
-  detector.clearCycle();
+  if (a.mode === "auto") waitForSet(); else detector.clearCycle();
   exercise(session().exerciseId).load = a.load;
   audio.cue("set", "Set complete."); save(); render(); queueSetCoach(session().id, set.id);
 }
@@ -392,11 +430,11 @@ function nextSet(preserveCycle = false) {
   const a = data.active; if (!a || !["rest", "ready"].includes(a.phase)) return;
   session().sets.push(makeSet(a)); a.setIndex++; a.elapsed = 0; a.phase = "tracking"; a.restRemaining = 0;
   a.idleMs = 0; a.manualPhase = "up"; lastTick = lastMovement = performance.now();
+  a.orientationStop = false;
   detectorOrigin = detector.last; segmentElapsed = 0;
   if (!preserveCycle) {
-    const awaitingStillness = !detector.armed;
-    detector.reset(); if (awaitingStillness) detector.waitForStillness();
-    detectorOrigin = null;
+    if (a.mode === "auto") waitForSet();
+    else { detector.reset(); detectorOrigin = null; }
   }
   if (a.mode === "auto" && !motionGranted) useManual("Motion access must be resumed with a tap.");
   audio.cue("rest", "Next set.");
@@ -751,6 +789,10 @@ function saveSettings(input) {
   if (name.startsWith("event-")) p.events[name.slice(6)] = input.checked;
   else if (input.type === "checkbox") p[name] = input.checked;
   else p[name] = input.type === "number" || input.type === "range" ? Number(input.value) : input.value;
+  if (name === "sensitivity") {
+    detector.setSensitivity(p.sensitivity); detector.clearCycle();
+    document.querySelector("#sensitivity-value").value = `${p.sensitivity.toFixed(2)}x`;
+  }
   if (p.muted || data.active?.phase === "paused") audio.stop(); else audio.sync();
   if (name === "muted") {
     const button = document.querySelector(".top-actions [data-action='mute']");
