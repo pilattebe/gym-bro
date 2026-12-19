@@ -85,7 +85,8 @@ class RealModelTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.page.evaluate("async()=>{if(realCoach.engine)await realCoach.engine.unload();realCoach.worker?.terminate();}")
+        if not cls.page.is_closed():
+            cls.page.evaluate("async()=>{if(realCoach.engine)await realCoach.engine.unload();realCoach.worker?.terminate();}")
         cls.context.close()
         cls.playwright.stop()
 
@@ -167,8 +168,43 @@ class RealModelTests(unittest.TestCase):
         self.assertIn("q4f32", result["model"])
         self.assertIn(result["output"]["action"], ["hold", "decrease"])
 
+    def test_window_gpu_when_worker_gpu_is_unavailable(self):
+        result = self.page.evaluate("""async()=>{
+          await realCoach.engine.unload();realCoach.worker?.terminate();
+          const {LocalCoach}=await import('./coach.js'),NativeWorker=window.Worker;
+          const results=[];
+          try {
+            for(const mode of ['unsupported','reload-error','fatal-error']){
+              const script=`self.onmessage=e=>{
+                if(e.data.kind==='gym-bro-capabilities')self.postMessage({kind:'gym-bro-capabilities',supported:${mode!=='unsupported'},features:['shader-f16']});
+                else if(e.data.kind==='reload'){${mode==='fatal-error'?"throw new Error('Worker initialization crashed')":"self.postMessage({kind:'throw',uuid:e.data.uuid,content:'Worker initialization failed'})"}}
+              }`;
+              const url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
+              window.Worker=function(path,options){return new NativeWorker(String(path).includes('model-worker.js')?url:path,options);};
+              realCoach=new LocalCoach();
+              try{
+                await realCoach.enable();
+                const f=await fakeHistory('missed');let ticks=0;const timer=setInterval(()=>ticks++,10);
+                try {results.push({mode,backend:realCoach.backend,diagnostics:realCoach.diagnostics,output:await realCoach.afterSet(f.data,f.session.id,f.set.id),ticks});}
+                finally{clearInterval(timer);}
+              }finally{URL.revokeObjectURL(url);if(realCoach.engine)await realCoach.engine.unload();}
+            }
+            return results;
+          } finally {
+            window.Worker=NativeWorker;
+            realCoach=new LocalCoach();await realCoach.enable();
+          }
+        }""")
+        print("Foreground compatibility:", result, flush=True)
+        for scenario in result:
+            self.assertEqual(scenario["backend"], "main")
+            self.assertIn("Worker:", scenario["diagnostics"])
+            self.assertIn(scenario["output"]["action"], ["hold", "decrease"])
+            self.assertGreater(scenario["ticks"], 0)
+
     def test_zz_application_automatically_loads_and_reuses_offline(self):
         self.page.evaluate("async()=>{await realCoach.engine.unload();realCoach.worker.terminate();realCoach.engine=null;}")
+        self.page.close()
         page = self.context.new_page()
         try:
             page.goto(URL + "#auto-coach")

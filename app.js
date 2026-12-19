@@ -291,7 +291,7 @@ function manualStroke() {
   save(); render();
 }
 function startSensor() {
-  detector.reset(); detectorOrigin = null; segmentElapsed = data.active.elapsed;
+  detector.reset(); detector.waitForStillness(); detectorOrigin = null; segmentElapsed = data.active.elapsed;
   sensorSeen = 0; sensorStarted = performance.now(); streamState = "waiting";
   data.active.blocked = true; lastTick = lastMovement = performance.now(); lastSample = null;
   window.removeEventListener("devicemotion", motion);
@@ -307,11 +307,17 @@ function motion(event) {
   sensorSeen = performance.now();
   if (lastSample === null || event.timeStamp - lastSample > 700) lastMovement = sensorSeen;
   lastSample = event.timeStamp;
+  const wasArmed = detector.armed;
+  if (!wasArmed) {
+    detector.push({ t: event.timeStamp, x: source.x, y: source.y, z: source.z, gravity: source !== direct });
+    if (!detector.armed) { streamState = "settling"; updateLive(); return; }
+    lastMovement = sensorSeen;
+  }
   if (detectorOrigin === null) {
     detectorOrigin = event.timeStamp; segmentElapsed = a.elapsed; lastTick = performance.now();
     a.blocked = false; streamState = "live"; save(); updateLive();
   }
-  detector.push({ t: event.timeStamp, x: source.x, y: source.y, z: source.z, gravity: source !== direct });
+  if (wasArmed) detector.push({ t: event.timeStamp, x: source.x, y: source.y, z: source.z, gravity: source !== direct });
   a.idleMs = Math.max(0, sensorSeen - lastMovement);
   if (a.phase === "tracking" && currentSet().reps.length && data.settings.inactivity > 0
     && a.idleMs >= data.settings.inactivity * 1000) finishSet();
@@ -344,7 +350,7 @@ function updateLive() {
   const status = document.querySelector("#live-status");
   if (status) {
     status.classList.toggle("warning", a.blocked && !rest);
-    status.textContent = a.phase === "paused" ? "Paused. Timers, motion, voice and audio stopped." : rest ? "Rest ends automatically, or finish one rep to start the next set." : a.mode === "manual" ? streamState : a.blocked ? "Waiting for motion data. Manual fallback is available." : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
+    status.textContent = a.phase === "paused" ? "Paused. Timers, motion, voice and audio stopped." : a.mode === "auto" && a.blocked ? streamState === "settling" ? "Hold the phone still for 1 second. Mounting movements are ignored." : "Waiting for motion data. Manual fallback is available." : rest ? "Rest ends automatically, or finish one rep to start the next set." : a.mode === "manual" ? streamState : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
   }
   const count = document.querySelector("#rep-count"); if (count) count.textContent = rest ? time(Math.ceil(a.restRemaining) * 1000) : set.reps.length;
   const elapsed = document.querySelector("#elapsed"); if (elapsed) elapsed.textContent = time(a.elapsed);
@@ -379,7 +385,11 @@ function nextSet(preserveCycle = false) {
   session().sets.push(makeSet(a)); a.setIndex++; a.elapsed = 0; a.phase = "tracking"; a.restRemaining = 0;
   a.idleMs = 0; a.manualPhase = "up"; lastTick = lastMovement = performance.now();
   detectorOrigin = detector.last; segmentElapsed = 0;
-  if (!preserveCycle) { detector.reset(); detectorOrigin = null; }
+  if (!preserveCycle) {
+    const awaitingStillness = !detector.armed;
+    detector.reset(); if (awaitingStillness) detector.waitForStillness();
+    detectorOrigin = null;
+  }
   if (a.mode === "auto" && !motionGranted) useManual("Motion access must be resumed with a tap.");
   save(); render();
 }
@@ -435,7 +445,7 @@ async function queueSetCoach(sessionId, setId) {
     if (data.active?.phase !== "paused") audio.cue("coach", `${result.message} Say yes or no if voice is enabled.`);
   } catch (error) {
     const source = find();
-    if (source) { source.coach = { status: "unavailable", message: `Coach unavailable. ${recap(source)} Keep the current load unless you choose otherwise.`, suggestions: [] }; save(); updateAdvice(); }
+    if (source) { source.coach = { status: "unavailable", message: `Coach unavailable: ${error.message.slice(0, 600)} ${recap(source)} Keep the current load unless you choose otherwise.`, suggestions: [] }; save(); updateAdvice(); }
     coachStatus = error.message;
   } finally {
     coachJobs.delete(key);
@@ -575,7 +585,7 @@ async function enableModel() {
       const loading = coach.enable(progress => { coachStatus = progress.text; const el = document.querySelector("#coach-status"); if (el) el.textContent = coachStatus; });
       if (page === "coach") render();
       await loading;
-      coachStatus = "Local coach is ready. Inference runs on this device.";
+      coachStatus = `Local coach is ready. ${coach.diagnostics || "Inference runs on this device."} · ${coach.model}`;
     } catch (error) { coachStatus = error.message; }
     if (page === "coach") render();
 }
@@ -728,7 +738,7 @@ setInterval(() => { if (data.active && !damaged) save(false); }, 3000);
 if (!storageError) save(false);
 render();
 if (data.settings.coachAutoLoad && navigator.gpu && !damaged) enableModel();
-else if (!navigator.gpu) coachStatus = "WebGPU unavailable. Tracking and manual controls still work.";
+else if (!navigator.gpu) coachStatus = "WebGPU is not exposed by this browser. Update iOS/Safari and reopen the HTTPS app. Tracking and manual controls still work.";
 if ("serviceWorker" in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !data.active) location.reload(); });

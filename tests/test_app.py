@@ -35,6 +35,7 @@ window.cycle = (base=1000, axis=0) => {
     emitMotion(base+i*80,...xyz);
   });
 };
+window.settle = (base=0) => Array.from({length:11},(_,i)=>emitMotion(base+i*100,0));
 """
 
 class BrowserTests(unittest.TestCase):
@@ -69,7 +70,7 @@ class BrowserTests(unittest.TestCase):
     def navigate(self, name):
         self.page.locator(".mobile-nav").get_by_role("button", name=name, exact=True).click()
 
-    def start(self, rest=60, manual=False, target=10):
+    def start(self, rest=60, manual=False, target=10, settled=True):
         self.page.get_by_role("button", name="Start a workout", exact=True).click()
         self.page.locator("dialog").get_by_role("button", name="Start Seated Row", exact=True).click()
         self.page.get_by_label("Rest (seconds)", exact=True).fill(str(rest))
@@ -78,6 +79,8 @@ class BrowserTests(unittest.TestCase):
             self.page.get_by_label("Rep input mode").select_option("manual")
         self.page.get_by_role("button", name="Start workout", exact=True).click()
         expect(self.page.locator("#live-status")).to_contain_text("Manual" if manual else "Waiting for motion")
+        if not manual and settled:
+            self.page.evaluate("settle()")
 
     def finish(self):
         self.page.get_by_role("button", name="Finish workout", exact=True).click()
@@ -134,7 +137,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.state()["active"]["elapsed"], elapsed)
         self.assertEqual(len(self.state()["sessions"][0]["sets"][0]["reps"]), 1)
         self.page.get_by_role("button", name="Resume", exact=True).click()
-        self.page.evaluate("cycle(10000)")
+        self.page.evaluate("settle(8000);cycle(10000)")
         expect(self.page.locator("#rep-count")).to_have_text("2")
         self.page.get_by_role("button", name="Increase load", exact=True).click()
         expect(self.page.locator("#live-load")).to_have_text("34")
@@ -239,7 +242,7 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Resume", exact=True)).to_be_visible()
         self.page.get_by_role("button", name="Resume", exact=True).click()
         expect(self.page.locator("#live-status")).to_contain_text("Waiting")
-        self.page.evaluate("cycle(5000)")
+        self.page.evaluate("settle(3000);cycle(5000)")
         expect(self.page.locator("#rep-count")).to_have_text("2")
 
     def test_corrupt_storage_preserved(self):
@@ -374,7 +377,7 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.get_by_label("Target reps", exact=True)).to_have_value("8")
         expect(self.page.get_by_label("Starting load (kg)", exact=True)).to_have_value("30")
         self.page.get_by_role("button", name="Start workout", exact=True).click()
-        self.page.evaluate("cycle(1000)")
+        self.page.evaluate("settle();cycle(1000)")
         self.page.get_by_role("button", name="Ask coach", exact=False).click()
         self.page.get_by_label("Message", exact=True).fill("Review my recorded progress.")
         self.page.locator("dialog").get_by_role("button", name="Ask coach", exact=True).click()
@@ -761,6 +764,37 @@ class BrowserTests(unittest.TestCase):
         self.finish()
         profile = next(e for e in self.state()["exercises"] if e["name"] == "Seated Row")
         self.assertEqual(profile["load"], 34)
+
+    def test_mounting_motion_ignored_until_continuous_stillness(self):
+        self.start(settled=False)
+        self.page.evaluate("cycle(1000)")
+        expect(self.page.locator("#rep-count")).to_have_text("0")
+        expect(self.page.locator("#live-status")).to_contain_text("Hold the phone still")
+        self.assertEqual(self.state()["active"]["elapsed"], 0)
+        self.page.evaluate("""()=>{
+          for(let t=2200;t<=2700;t+=100)emitMotion(t,0);
+          emitMotion(2800,.3);
+          for(let t=3000;t<=3900;t+=100)emitMotion(t,0);
+        }""")
+        self.assertTrue(self.state()["active"]["blocked"])
+        self.page.evaluate("emitMotion(4000,0);cycle(5000)")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.assertFalse(self.state()["active"]["blocked"])
+
+    def test_stillness_gate_gravity_and_sample_gap(self):
+        result = self.page.evaluate("""async()=>{
+          const {RepDetector}=await import('./detector.js');
+          const gravity=new RepDetector(()=>{});gravity.waitForStillness();
+          for(let t=0;t<=1100;t+=100)gravity.push({t,x:0,y:9.81,z:0,gravity:true});
+          const gap=new RepDetector(()=>{});gap.waitForStillness();
+          for(const t of [0,100,200,1200,1300,1400,1500,1600,1700,1800,1900,2000,2100])gap.push({t,x:0,y:0,z:0});
+          const before=gap.armed;gap.push({t:2200,x:0,y:0,z:0});
+          return {gravity:gravity.armed,filtered:gravity.filtered,before,after:gap.armed};
+        }""")
+        self.assertTrue(result["gravity"])
+        self.assertEqual(result["filtered"], [0, 0, 0])
+        self.assertFalse(result["before"])
+        self.assertTrue(result["after"])
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

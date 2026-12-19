@@ -5,7 +5,11 @@ export class RepDetector {
   }
   reset() {
     this.last = null; this.lastRep = -Infinity; this.gravity = null; this.filtered = null;
+    this.armed = true; this.stillSince = null; this.previous = null;
     this.clearCycle();
+  }
+  waitForStillness() {
+    this.armed = false; this.stillSince = null; this.previous = null; this.clearCycle();
   }
   clearCycle() {
     this.axis = null; this.direction = 0; this.stage = 0; this.start = null;
@@ -17,10 +21,24 @@ export class RepDetector {
     let dt = this.last === null ? 20 : t - this.last;
     if (dt > 700) {
       this.clearCycle(); this.filtered = null; this.gravity = null;
+      this.stillSince = null; this.previous = null;
       this.onActivity(t); dt = 20;
     }
     this.last = t;
     let vector = [x, y, z];
+    if (!this.armed) {
+      const still = gravity ? this.previous !== null && Math.abs(Math.hypot(...vector) - 9.81) < 0.3
+        && Math.hypot(...vector.map((v, i) => v - this.previous[i])) < 0.12 : Math.hypot(...vector) < 0.18;
+      this.previous = [...vector];
+      if (!still) { this.stillSince = null; this.onActivity(t); return; }
+      this.stillSince ??= t;
+      if (t - this.stillSince < 1000) return;
+      this.armed = true;
+      this.gravity = gravity ? [...vector] : null;
+      this.filtered = gravity ? [0, 0, 0] : [...vector];
+      this.clearCycle();
+      return;
+    }
     if (gravity) {
       this.gravity ??= [...vector];
       const alpha = 1 - Math.exp(-dt / 1800);

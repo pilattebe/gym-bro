@@ -46,13 +46,17 @@ Tests exercise Chromium and WebKit, every catalog edit/setup button, screen cont
 
 The grouped library contains all 29 movements in `exercises.txt`. Matrix load/increment defaults are editable estimates (4.54, 6.80 or 9.07 kg), not a claim that every Basic-Fit machine has the same stack. Assisted machines show assistance: reducing that number makes the exercise harder.
 
+Automatic tracking first waits for one continuous second of stillness, ignoring movements while placing the phone in its holder. Set timing starts only when armed. Resume repeats this gate; ordinary hands-free next sets do not. Gravity-only sensors use stable gravity readings, and missing samples cannot satisfy the gate.
+
 After a recorded rep, three seconds of stillness finishes the set. Motion detection stays active during rest: a completed rep starts the next set and counts its first rep; rest expiry also starts it. Missing samples are not treated as stillness. Manual mode, including explicit unavailable-sensor fallback, uses UP then DOWN for one rep. Inactivity can be changed or disabled in Settings.
 
 The default target is five sets, but it is guidance: 6/5 and beyond continue until you explicitly finish the workout. Keep the app visible; backgrounding pauses tracking and rest. Screen wake lock is requested where available. Clearing workout history preserves your customized library; resetting all data restores the complete base library.
 
 ## Local coach
 
-The coach automatically loads and caches **WebLLM 0.2.84 / Qwen2.5-0.5B** in a Web Worker. It chooses q4f16 when the adapter supports `shader-f16`, otherwise q4f32. Approximately **280 MB of weights**, runtime/tokenizer downloads, and roughly **1 GB or more GPU memory** are needed. Downloads come from a public CDN and model provider; inference and prompts stay local. Loading or unavailable AI never blocks tracking. Removing the model disables reloading until you explicitly retry.
+The coach automatically loads and caches **WebLLM 0.2.84 / Qwen2.5-0.5B**. It probes worker WebGPU before loading and falls back to foreground WebGPU when workers cannot use the GPU or fail to initialize. This addresses browsers that expose WebGPU in the window but not in workers. A 4096-token context and 128-token prefill chunks reduce memory peaks and yield more frequently in foreground mode. The Coach screen displays the selected backend and actual failure details; per-set failures also preserve the error.
+
+It chooses q4f16 when the relevant adapters support `shader-f16`, otherwise q4f32. Approximately **280 MB of weights**, runtime/tokenizer downloads, and roughly **1 GB or more GPU memory** are needed. Downloads come from a public CDN and model provider; inference and prompts stay local. Loading or unavailable AI does not disable tracking. Removing the model disables reloading until you explicitly retry. A browser with no usable WebGPU adapter cannot run WebLLM; update iOS/Safari rather than silently switching to a remote service.
 
 One schema-constrained inference runs after each completed set, never after each rep. Safe actions and reasons are constrained to recorded facts; numeric load changes use one machine increment, with assistance semantics and declined increases respected. Suggestions and explicit button/spoken responses persist with their source set and appear in history/backups. Accepted changes never rewrite recorded reps.
 
