@@ -1,0 +1,213 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright>=1.57,<2"]
+# ///
+"""Real WebGPU inference against fake history; no mocked LLM responses."""
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parent.parent
+URL = "http://127.0.0.1:8767"
+FIXTURES = """
+window.fakeHistory = async (kind) => {
+  const {defaults,uid}=await import('./store.js');
+  const data=defaults(),e=data.exercises.find(e=>e.name==='Chest Press');
+  const makeSet=(reps=12)=>({id:uid(),target:10,load:e.load,rest:60,restTaken:60,duration:reps*1000+300,
+    finished:true,reps:Array.from({length:reps},(_,i)=>({id:uid(),at:(i+1)*1000,duration:1000,source:'manual'}))});
+  for(let n=0;n<3;n++){
+    const count=kind==='plan'?[6,7,6][n]:3;
+    data.sessions.push({id:uid(),exerciseId:e.id,targetSets:5,date:new Date(Date.now()-(30-n)*86400000).toISOString(),
+      completedAt:new Date(Date.now()-(30-n)*86400000+60000).toISOString(),sets:Array.from({length:count},()=>makeSet())});
+  }
+  if(kind==='declined'){
+    data.sessions[2].sets.at(-1).coach={status:'ready',message:'Consider increasing.',suggestions:[{
+      id:uid(),type:'load',exerciseId:e.id,value:Math.round((e.load+e.increment)*100)/100,reason:'Targets met.',
+      state:'denied',userResponse:'No, keep this weight.',decidedAt:new Date().toISOString()}]};
+  }
+  const set=makeSet(kind==='missed'?5:12),session={id:uid(),exerciseId:e.id,targetSets:5,date:new Date().toISOString(),completedAt:null,sets:[set]};
+  if(kind!=='plan')data.sessions.push(session);
+  return {data,e,session,set};
+};
+"""
+
+
+class RealModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        cls.context = cls.playwright.chromium.launch_persistent_context(
+            str(ROOT / ".tools/model-browser-profile"),
+            headless=False, args=["--enable-unsafe-webgpu", "--use-angle=metal"],
+        )
+        cls.page = cls.context.new_page()
+        cls.requests = []
+        cls.page.on("request", lambda request: cls.requests.append((request.method, request.url)))
+        cls.page.on("console", lambda message: print(f"MODEL: {message.text}", flush=True)
+                    if message.type == "error" else None)
+        cls.page.add_init_script("""
+          if(!sessionStorage.getItem('model-fixture-reset')){
+            localStorage.removeItem('gym-bro-v1');sessionStorage.setItem('model-fixture-reset','1');
+          }
+          window.realGPU=navigator.gpu;
+          if(!location.hash.includes('auto-coach'))Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});
+        """)
+        cls.page.goto(URL)
+        cls.page.evaluate("""async()=>{
+          for(const registration of await navigator.serviceWorker.getRegistrations())await registration.unregister();
+          for(const key of await caches.keys())if(key.startsWith('gym-bro-shell-'))await caches.delete(key);
+        }""")
+        cls.page.reload()
+        cls.page.evaluate("navigator.serviceWorker.ready")
+        cls.page.reload()
+        cls.page.wait_for_function("navigator.serviceWorker.controller !== null")
+        cls.page.evaluate("Object.defineProperty(navigator,'gpu',{value:realGPU,configurable:true})")
+        gpu = cls.page.evaluate("""async()=>{
+          const a=await navigator.gpu.requestAdapter();
+          return {vendor:a.info.vendor,description:a.info.description,features:[...a.features]};
+        }""")
+        print("Physical GPU:", gpu, flush=True)
+        if "swiftshader" in gpu["description"].lower() or gpu["vendor"].lower() == "google":
+            raise RuntimeError("Real-model tests require a hardware GPU, not software rendering")
+        cls.page.evaluate(FIXTURES)
+        cls.page.evaluate("""async () => {
+          const {LocalCoach}=await import('./coach.js');
+          window.realCoach=new LocalCoach();
+          await realCoach.enable(p=>console.log(p.text));
+          return realCoach.model;
+        }""")
+        print("Loaded real model:", cls.page.evaluate("realCoach.model"), flush=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.page.evaluate("async()=>{if(realCoach.engine)await realCoach.engine.unload();realCoach.worker?.terminate();}")
+        cls.context.close()
+        cls.playwright.stop()
+
+    def advice(self, kind):
+        result = self.page.evaluate("""async kind=>{
+          const f=await fakeHistory(kind);
+          const output=await realCoach.afterSet(f.data,f.session.id,f.set.id);
+          return {output,load:f.e.load,increment:f.e.increment,exerciseId:f.e.id};
+        }""", kind)
+        print(kind, result["output"], flush=True)
+        return result
+
+    def test_consistent_completed_targets(self):
+        result = self.advice("success")
+        advice = result["output"]
+        self.assertIn(advice["action"], ["hold", "increase"])
+        self.assertIn(advice["suggestions"][0]["value"],
+                      [result["load"], round(result["load"] + result["increment"], 2)])
+        self.assertEqual(advice["suggestions"][0]["exerciseId"], result["exerciseId"])
+        self.assertIn("12/10", advice["message"])
+
+    def test_missed_target_never_increases(self):
+        result = self.advice("missed")
+        self.assertIn(result["output"]["action"], ["hold", "decrease"])
+        self.assertLessEqual(result["output"]["suggestions"][0]["value"], result["load"])
+        self.assertIn("5/10", result["output"]["message"])
+
+    def test_declined_increase_is_remembered(self):
+        result = self.advice("declined")
+        self.assertEqual(result["output"]["action"], "hold")
+        self.assertEqual(result["output"]["suggestions"][0]["value"], result["load"])
+
+    def test_complete_plan_uses_library_and_adapts_sets(self):
+        result = self.page.evaluate("""async ()=>{
+          const f=await fakeHistory('plan'),{promptContext,suggestedSets}=await import('./coach.js');
+          const output=await realCoach.ask('Prepare my next full-body session. Include Chest Press with 6 sets because I regularly finish 6 or 7 instead of 5. Include back and legs. Use my saved loads, targets and rest.',f.data,'plan');
+          return {output,library:f.data.exercises,summary:promptContext(f.data),recommended:suggestedSets(f.data,f.e.id),id:f.e.id};
+        }""")
+        print("Real plan:", result["output"], flush=True)
+        self.assertEqual(len(result["summary"]["exercises"]), len(result["library"]))
+        self.assertEqual(result["recommended"], 6)
+        plan = result["output"]["suggestions"][0]["items"]
+        self.assertTrue(plan)
+        known = {e["id"] for e in result["library"]}
+        self.assertTrue(all(i["exerciseId"] in known for i in plan))
+        profiles = {e["id"]: e for e in result["library"]}
+        groups = {profiles[i["exerciseId"]]["group"] for i in plan}
+        self.assertTrue({"Chest & Shoulders", "Back", "Legs & Glutes"}.issubset(groups))
+        self.assertTrue(all(i["load"] == profiles[i["exerciseId"]]["load"] and
+                            i["target"] == profiles[i["exerciseId"]]["target"] for i in plan))
+        chest = next(i for i in plan if i["exerciseId"] == result["id"])
+        self.assertIn(chest["sets"], [6, 7])
+        self.assertTrue(all(method in ("GET", "HEAD") for method, url in self.requests if not url.startswith(URL)))
+
+    def test_assistance_progression_means_less_assistance(self):
+        result = self.page.evaluate("""async()=>{
+          const f=await fakeHistory('success'),assist=f.data.exercises.find(e=>e.name==='Assisted Dip');
+          for(const s of f.data.sessions){s.exerciseId=assist.id;for(const set of s.sets)set.load=assist.load;}
+          const output=await realCoach.afterSet(f.data,f.session.id,f.set.id);
+          return {output,load:assist.load,increment:assist.increment};
+        }""")
+        print("Assistance:", result, flush=True)
+        self.assertIn(result["output"]["action"], ["hold", "increase"])
+        self.assertIn(result["output"]["suggestions"][0]["value"],
+                      [result["load"], round(result["load"] - result["increment"], 2)])
+        self.assertIn("assistance", result["output"]["message"])
+
+    def test_z_float32_fallback_real_inference(self):
+        result = self.page.evaluate("""async()=>{
+          await realCoach.engine.unload();realCoach.worker.terminate();
+          const {LocalCoach}=await import('./coach.js');
+          Object.defineProperty(navigator,'gpu',{value:{requestAdapter:async()=>({features:new Set()})},configurable:true});
+          realCoach=new LocalCoach();await realCoach.enable();
+          Object.defineProperty(navigator,'gpu',{value:realGPU,configurable:true});
+          const f=await fakeHistory('missed');
+          return {model:realCoach.model,output:await realCoach.afterSet(f.data,f.session.id,f.set.id)};
+        }""")
+        print("Float32 hardware inference:", result, flush=True)
+        self.assertIn("q4f32", result["model"])
+        self.assertIn(result["output"]["action"], ["hold", "decrease"])
+
+    def test_zz_application_automatically_loads_and_reuses_offline(self):
+        self.page.evaluate("async()=>{await realCoach.engine.unload();realCoach.worker.terminate();realCoach.engine=null;}")
+        page = self.context.new_page()
+        try:
+            page.goto(URL + "#auto-coach")
+            page.locator(".sidebar").get_by_role("button", name="Coach", exact=True).click()
+            expect(page.locator(".coach-chat .badge")).to_have_text("ON-DEVICE", timeout=180000)
+            page.locator(".sidebar").get_by_role("button", name="Overview", exact=True).click()
+            page.get_by_role("button", name="Start a workout", exact=True).click()
+            page.locator("dialog").get_by_role("button", name="Start Chest Press", exact=True).click()
+            page.get_by_label("Rep input mode").select_option("manual")
+            page.get_by_label("Target reps", exact=True).fill("1")
+            page.get_by_role("button", name="Start workout", exact=True).click()
+            page.get_by_role("button", name="UP", exact=True).click()
+            page.get_by_role("button", name="DOWN", exact=True).click()
+            page.get_by_role("button", name="Finish set", exact=False).click()
+            page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).sessions[0].sets[0].coach.status === 'ready'",
+                                   timeout=120000)
+            expect(page.locator("#set-advice")).to_contain_text("Hold load")
+            self.context.set_offline(True)
+            page.reload()
+            page.locator(".sidebar").get_by_role("button", name="Coach", exact=True).click()
+            expect(page.locator(".coach-chat .badge")).to_have_text("ON-DEVICE", timeout=180000)
+        finally:
+            self.context.set_offline(False)
+            page.close()
+
+
+if __name__ == "__main__":
+    server = subprocess.Popen([sys.executable, str(ROOT / "serve.py"), "--port", "8767"],
+                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            try:
+                with urlopen(URL, timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("Model test server failed to start")
+        unittest.main(verbosity=2)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)

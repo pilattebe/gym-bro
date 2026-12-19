@@ -40,20 +40,40 @@ uv run tests/test_app.py
 
 This checkout also has a project-local `uv` at `.tools/bin/uv`; use that path if `uv` is not on your PATH.
 
-Tests exercise Chromium and WebKit with synthetic motion samples, first-rep detection, multiple sets, pause/recovery, actual loads, corrections, CRUD, backups, storage errors, offline use, responsive controls, reduced motion, and unavailable AI/dictation. No sensor simulation certifies accuracy on a real phone.
+Tests exercise Chromium and WebKit, every catalog edit/setup button, screen controls, synthetic motion, manual UP/DOWN, inactivity, automatic rest transitions, pause/recovery, corrections, backups, offline use, and voice decisions. No sensor simulation certifies accuracy on a real phone.
+
+## Hands-free workouts
+
+The grouped library contains all 29 movements in `exercises.txt`. Matrix load/increment defaults are editable estimates (4.54, 6.80 or 9.07 kg), not a claim that every Basic-Fit machine has the same stack. Assisted machines show assistance: reducing that number makes the exercise harder.
+
+After a recorded rep, three seconds of stillness finishes the set. Motion detection stays active during rest: a completed rep starts the next set and counts its first rep; rest expiry also starts it. Missing samples are not treated as stillness. Manual mode, including explicit unavailable-sensor fallback, uses UP then DOWN for one rep. Inactivity can be changed or disabled in Settings.
+
+The default target is five sets, but it is guidance: 6/5 and beyond continue until you explicitly finish the workout. Keep the app visible; backgrounding pauses tracking and rest. Screen wake lock is requested where available. Clearing workout history preserves your customized library; resetting all data restores the complete base library.
 
 ## Local coach
 
-The optional coach uses **WebLLM 0.2.84** and **Qwen2.5-0.5B-Instruct-q4f16_1-MLC** in a Web Worker. The published model contains approximately **280 MB of weights**, plus runtime/tokenizer files; WebLLM estimates roughly **945 MB of GPU memory**. Explicit consent precedes downloads from a public CDN and the model provider. Inference is local, never a remote LLM request. WebGPU/device memory limitations can prevent it from running. The UI reports this and leaves tracking available. Compatibility and inference performance need hardware verification.
+The coach automatically loads and caches **WebLLM 0.2.84 / Qwen2.5-0.5B** in a Web Worker. It chooses q4f16 when the adapter supports `shader-f16`, otherwise q4f32. Approximately **280 MB of weights**, runtime/tokenizer downloads, and roughly **1 GB or more GPU memory** are needed. Downloads come from a public CDN and model provider; inference and prompts stay local. Loading or unavailable AI never blocks tracking. Removing the model disables reloading until you explicitly retry.
 
-Model assets live in browser-managed caches, not localStorage. The model-removal control uses WebLLM's cache API. Suggestions are allowlisted, bounded, advisory, and require explicit acceptance. Dictation has separate consent because browser speech recognition may use a provider's servers; text is always available.
+One schema-constrained inference runs after each completed set, never after each rep. Safe actions and reasons are constrained to recorded facts; numeric load changes use one machine increment, with assistance semantics and declined increases respected. Suggestions and explicit button/spoken responses persist with their source set and appear in history/backups. Accepted changes never rewrite recorded reps.
+
+Plans use model-selected exercises with saved loads, targets and rests. Regularly exceeding planned sets can increase the next session's set target. Every exercise and every historical set/rep/decision contributes to a lifetime summary; recent detailed work and the latest response per advice type are included. Complete raw history remains locally stored, rather than being silently limited to six sessions or sixteen exercises. This is aggregation, not an unlimited verbatim LLM context window.
+
+Voice yes/no and dictation require separate consent because browser speech recognition may use its provider's servers. Accept/Decline and text remain available.
+
+Run actual hardware-GPU inference tests (opens Chromium on macOS, caches models under ignored `.tools/`):
+
+```sh
+.tools/bin/uv run tests/test_model.py
+```
+
+These tests use real model outputs and fake successful/missed-target histories, declined suggestions, assistance loads, and future plans. They use the Mac's Metal GPU rather than slow software rendering. Phone model compatibility still needs the hardware checks below.
 
 ## Required hardware release gate
 
-**Not yet verified on physical hardware.** Start with iPhone 17 Pro/current iOS Safari, then current/previous-generation Pixel/current Android Chrome, and immediately previous-generation iPhone Pro. Verify:
+**Target-phone sensors, microphone and mobile GPU compatibility remain unverified on physical phones.** Real inference (float16/float32), automatic loading and offline reuse passed on the Mac's Metal GPU. Start phone checks with iPhone 17 Pro/current iOS Safari, then current/previous-generation Pixel/current Android Chrome, and immediately previous-generation iPhone Pro. Verify:
 
 - Permission granted/denied, missing sensor streams, orientation changes, background/resume, app installation, and interrupted-session recovery.
-- First complete rep, fast/slow cycles, mid-rep pauses, incomplete movements, noisy handling, and accuracy across the starter exercises. The uncalibrated three-lobe acceleration heuristic may need adjustment based on these results; it is not a universal or clinically accurate counter.
+- First complete rep, fast/slow cycles, top holds/rebounds, incomplete movements, noisy handling, inactivity, rest transitions, and accuracy across the library. The uncalibrated acceleration heuristic may need adjustment based on these results; it is not a universal or clinically accurate counter.
 - Audio activation, mute, pause, cue/background ducking, interruptions, voice privacy/permissions, and text fallback.
 - Local model download, memory, WebGPU inference, cancellation/stale results, cache removal, and offline model reuse.
 - Storage failures, export/import recovery, destructive confirmations, and portrait/landscape safe areas.

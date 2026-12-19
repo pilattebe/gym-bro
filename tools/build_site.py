@@ -5,7 +5,7 @@ import shutil
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = (
     "index.html", "styles.css", "app.js", "store.js", "detector.js", "audio.js",
-    "coach.js", "model-worker.js", "sw.js", "manifest.webmanifest", "icon.svg",
+    "coach.js", "catalog.js", "model-worker.js", "sw.js", "manifest.webmanifest", "icon.svg",
     "icon-192.png", "icon-512.png", "icon-maskable.png", "CNAME", ".nojekyll",
 )
 

@@ -1,14 +1,40 @@
+import { BASE_EXERCISES, canonicalName } from "./catalog.js";
+
 export const KEY = "gym-bro-v1";
 export const uid = () => crypto.randomUUID();
 export const bounds = (value, min, max) => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-const profile = (name, load) => ({ id: uid(), name, load, increment: 2.5, target: 10, rest: 60, instructions: "" });
 export function defaults() {
   return {
     version: 1,
-    exercises: [profile("Seated cable row", 35), profile("Lat pulldown", 40), profile("Chest press", 30), profile("Leg press", 80)],
+    catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES),
     sessions: [], active: null, conversation: [], plan: [],
-    settings: { muted: false, volume: 0.6, tones: true, speech: false, background: false, events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
+    settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, voice: false, coachAutoLoad: true,
+      events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
   };
+}
+export function migrate(data) {
+  for (const e of data.exercises) {
+    const base = BASE_EXERCISES.find(b => canonicalName(b.name) === canonicalName(e.name));
+    e.group ??= base?.group || "Custom";
+    e.sets ??= 5;
+    e.assisted ??= base?.assisted || false;
+  }
+  if (!data.catalogVersion || data.catalogVersion < 2) {
+    for (const base of BASE_EXERCISES) {
+      if (!data.exercises.some(e => canonicalName(e.name) === canonicalName(base.name))) {
+        data.exercises.push({ ...base, id: data.exercises.some(e => e.id === base.id) ? uid() : base.id });
+      }
+    }
+    data.catalogVersion = 2;
+  }
+  for (const [key, value] of Object.entries(defaults().settings)) data.settings[key] ??= value;
+  if (data.active) {
+    data.active.mode ??= "auto";
+    data.active.manualPhase = "up";
+    data.active.idleMs = 0;
+    data.active.plannedSets ??= data.sessions.find(s => s.id === data.active.sessionId)?.targetSets || 5;
+  }
+  return data;
 }
 function assert(ok, message) { if (!ok) throw new Error(message); }
 function text(value, max = 20000) { return typeof value === "string" && value.length <= max; }
@@ -20,15 +46,19 @@ export function validate(data) {
   for (const e of data.exercises) {
     assert(safeId(e.id) && text(e.name, 100) && e.name.trim() && text(e.instructions), "Invalid exercise.");
     assert(bounds(e.load, 0, 1000) && bounds(e.increment, 0.25, 100) && Number.isInteger(e.target) && bounds(e.target, 1, 100) && bounds(e.rest, 0, 1800), "Exercise values are outside supported bounds.");
+    assert(e.group === undefined || text(e.group, 100), "Invalid exercise group.");
+    assert(e.sets === undefined || (Number.isInteger(e.sets) && bounds(e.sets, 1, 20)), "Invalid target sets.");
+    assert(e.assisted === undefined || typeof e.assisted === "boolean", "Invalid assistance setting.");
   }
   assert(Array.isArray(data.sessions) && data.sessions.length <= 10000 && ids(data.sessions), "Invalid sessions.");
   const exerciseIds = new Set(data.exercises.map(e => e.id));
-  assert(Array.isArray(data.plan) && data.plan.length <= 20 && data.plan.every(i => exerciseIds.has(i.exerciseId) && Number.isInteger(i.sets) && bounds(i.sets, 1, 10) && Number.isInteger(i.target) && bounds(i.target, 1, 100) && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800)), "Invalid workout plan.");
+  assert(Array.isArray(data.plan) && data.plan.length <= 20 && data.plan.every(i => exerciseIds.has(i.exerciseId) && Number.isInteger(i.sets) && bounds(i.sets, 1, 20) && Number.isInteger(i.target) && bounds(i.target, 1, 100) && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800)), "Invalid workout plan.");
   const allSetIds = new Set();
   const allRepIds = new Set();
   for (const s of data.sessions) {
     assert(safeId(s.id) && exerciseIds.has(s.exerciseId) && text(s.date, 100) && Number.isFinite(Date.parse(s.date)) && Array.isArray(s.sets), "Invalid session association.");
     assert(s.completedAt === null || (text(s.completedAt, 100) && Number.isFinite(Date.parse(s.completedAt))), "Invalid completion date.");
+    assert(s.targetSets === undefined || (Number.isInteger(s.targetSets) && bounds(s.targetSets, 1, 20)), "Invalid session target.");
     for (const set of s.sets) {
       assert(safeId(set.id) && !allSetIds.has(set.id), "Duplicate or invalid set.");
       allSetIds.add(set.id);
@@ -36,9 +66,21 @@ export function validate(data) {
       assert(set.restTaken === undefined || bounds(set.restTaken, 0, 1800), "Invalid recorded rest.");
       let previous = -1;
       for (const rep of set.reps) {
-        assert(safeId(rep.id) && !allRepIds.has(rep.id) && bounds(rep.at, 0, 86400000) && rep.at >= previous && bounds(rep.duration, 0, 86400000) && ["motion", "correction"].includes(rep.source), "Invalid rep events.");
+        assert(safeId(rep.id) && !allRepIds.has(rep.id) && bounds(rep.at, 0, 86400000) && rep.at >= previous && bounds(rep.duration, 0, 86400000) && ["motion", "manual", "correction"].includes(rep.source), "Invalid rep events.");
         assert(rep.at <= set.duration, "Rep timestamp exceeds set duration.");
         allRepIds.add(rep.id); previous = rep.at;
+      }
+      if (set.coach !== undefined && set.coach !== null) {
+        const c = set.coach;
+        assert(["pending", "ready", "unavailable"].includes(c.status) && text(c.message) && Array.isArray(c.suggestions), "Invalid set coaching.");
+        for (const suggestion of c.suggestions) {
+          assert(safeId(suggestion.id) && ["load", "target", "rest", "sets"].includes(suggestion.type) && exerciseIds.has(suggestion.exerciseId)
+            && bounds(suggestion.value, 0, suggestion.type === "rest" ? 1800 : suggestion.type === "load" ? 1000 : suggestion.type === "sets" ? 20 : 100)
+            && text(suggestion.reason, 1000) && ["pending", "accepted", "denied"].includes(suggestion.state), "Invalid coach suggestion.");
+          assert(!["target", "sets"].includes(suggestion.type) || (Number.isInteger(suggestion.value) && suggestion.value >= 1), "Invalid coach target.");
+          assert(suggestion.userResponse === undefined || text(suggestion.userResponse, 1000), "Invalid coach decision.");
+          assert(suggestion.decidedAt === undefined || Number.isFinite(Date.parse(suggestion.decidedAt)), "Invalid decision date.");
+        }
       }
     }
   }
@@ -46,14 +88,20 @@ export function validate(data) {
   assert(p && bounds(p.volume, 0, 1) && text(p.instructions) && text(p.goals), "Invalid preferences.");
   for (const k of ["muted", "tones", "speech", "background"]) assert(typeof p[k] === "boolean", "Invalid audio preferences.");
   for (const k of ["start", "set", "rest", "target", "coach"]) assert(typeof p.events?.[k] === "boolean", "Invalid cue preferences.");
+  assert(p.mode === undefined || ["auto", "manual"].includes(p.mode), "Invalid input mode.");
+  assert(p.inactivity === undefined || bounds(p.inactivity, 0, 30), "Invalid inactivity timeout.");
+  for (const k of ["voice", "coachAutoLoad"]) assert(p[k] === undefined || typeof p[k] === "boolean", "Invalid automatic preferences.");
   assert(Array.isArray(data.conversation) && data.conversation.length <= 2000 && data.conversation.every(m => ["user", "assistant"].includes(m.role) && text(m.content) && Number.isFinite(Date.parse(m.date))), "Invalid coach conversation.");
   if (data.active !== null) {
     const a = data.active, session = data.sessions.find(s => s.id === a.sessionId);
     assert(session && !session.completedAt && ["tracking", "paused", "rest", "ready"].includes(a.phase), "Invalid active session.");
     assert(bounds(a.elapsed, 0, 86400000) && bounds(a.restRemaining, 0, 1800) && bounds(a.load, 0, 1000) && bounds(a.increment, 0.25, 100) && bounds(a.rest, 0, 1800) && Number.isInteger(a.target) && bounds(a.target, 1, 100), "Invalid active workout.");
     assert(Number.isInteger(a.setIndex) && a.setIndex >= 0 && a.setIndex < session.sets.length, "Invalid active set.");
-    assert(["tracking", "paused"].includes(a.resumePhase) && typeof a.blocked === "boolean", "Invalid recovery state.");
-    assert(a.plannedSets === undefined || (Number.isInteger(a.plannedSets) && bounds(a.plannedSets, 1, 10)), "Invalid planned set count.");
+    assert(["tracking", "paused", "rest", "ready"].includes(a.resumePhase) && typeof a.blocked === "boolean", "Invalid recovery state.");
+    assert(a.plannedSets === undefined || (Number.isInteger(a.plannedSets) && bounds(a.plannedSets, 1, 20)), "Invalid planned set count.");
+    assert(a.mode === undefined || ["auto", "manual"].includes(a.mode), "Invalid active input mode.");
+    assert(a.manualPhase === undefined || ["up", "down"].includes(a.manualPhase), "Invalid manual stroke.");
+    assert(a.idleMs === undefined || bounds(a.idleMs, 0, 86400000), "Invalid inactivity timer.");
   }
   return data;
 }
@@ -63,9 +111,12 @@ export function load() {
   catch { return { data: defaults(), error: "Saved data cannot be accessed. Existing records have not been replaced. Restore storage access and reload, or explicitly reset/import in Settings.", damaged: true }; }
   if (!raw) return { data: defaults(), error: null, damaged: false };
   try {
-    const data = validate(JSON.parse(raw));
+    const data = migrate(validate(JSON.parse(raw)));
     if (data.active) {
-      data.active.phase = data.active.phase === "tracking" ? "paused" : data.active.phase;
+      if (["tracking", "rest", "ready"].includes(data.active.phase)) {
+        data.active.resumePhase = data.active.phase;
+        data.active.phase = "paused";
+      }
       data.active.blocked = true;
     }
     return { data, error: null, damaged: false };
@@ -86,11 +137,13 @@ export function merge(current, incoming) {
     const existing = out.sessions.find(x => x.id === s.id);
     if (existing && JSON.stringify(existing) === JSON.stringify(s) && exerciseMap.get(s.exerciseId) === s.exerciseId) continue;
     out.sessions.push({ ...s, id: uid(), exerciseId: exerciseMap.get(s.exerciseId), completedAt: s.completedAt || s.date,
-      sets: s.sets.map(set => ({ ...set, id: uid(), finished: true, reps: set.reps.map(r => ({ ...r, id: uid() })) })) });
+      sets: s.sets.map(set => ({ ...set, id: uid(), finished: true,
+        coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, id: uid(), exerciseId: exerciseMap.get(x.exerciseId) })) } : undefined,
+        reps: set.reps.map(r => ({ ...r, id: uid() })) })) });
   }
   for (const m of incoming.conversation) if (!out.conversation.some(x => x.date === m.date && x.content === m.content && x.role === m.role)) out.conversation.push(m);
   out.plan.push(...incoming.plan.map(i => ({ ...i, exerciseId: exerciseMap.get(i.exerciseId) })));
-  return validate(out);
+  return migrate(validate(out));
 }
 export function recap(set) {
   const count = set.reps.length;

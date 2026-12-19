@@ -1,49 +1,81 @@
-// Recognize a three-lobe acceleration cycle; never integrate acceleration.
+// Acceleration lobes, not velocity, distance, or position. A top hold is not a rep.
 export class RepDetector {
-  constructor(onRep) { this.onRep = onRep; this.reset(); }
-  reset() {
-    this.axis = null; this.direction = 0; this.stage = 0;
-    this.start = null; this.last = null; this.quiet = null;
-    this.peak = 0; this.gravity = null; this.lastRep = -Infinity;
+  constructor(onRep, onActivity = () => {}) {
+    this.onRep = onRep; this.onActivity = onActivity; this.reset();
   }
-  clearCycle() { this.axis = null; this.direction = 0; this.stage = 0; this.start = null; this.quiet = null; this.peak = 0; }
-  push(sample) {
-    const { t } = sample;
-    if (!Number.isFinite(t) || ![sample.x, sample.y, sample.z].every(Number.isFinite)) return;
-    if (this.last !== null && t <= this.last) return;
-    const gap = this.last === null ? 0 : t - this.last;
-    if (gap > 700) { this.clearCycle(); this.gravity = null; }
+  reset() {
+    this.last = null; this.lastRep = -Infinity; this.gravity = null; this.filtered = null;
+    this.clearCycle();
+  }
+  clearCycle() {
+    this.axis = null; this.direction = 0; this.stage = 0; this.start = null;
+    this.lobeSince = null; this.quietSince = null; this.held = false; this.returnStarted = false;
+    this.peak = 0;
+  }
+  push({ t, x, y, z, gravity = false }) {
+    if (![t, x, y, z].every(Number.isFinite) || (this.last !== null && t <= this.last)) return;
+    let dt = this.last === null ? 20 : t - this.last;
+    if (dt > 700) {
+      this.clearCycle(); this.filtered = null; this.gravity = null;
+      this.onActivity(t); dt = 20;
+    }
     this.last = t;
-    let vector = [sample.x, sample.y, sample.z];
-    if (sample.gravity) {
-      if (!this.gravity) { this.gravity = [...vector]; return; }
-      const alpha = 1 - Math.exp(-Math.min(gap, 100) / 650);
-      this.gravity = this.gravity.map((g, i) => g + alpha * (vector[i] - g));
+    let vector = [x, y, z];
+    if (gravity) {
+      this.gravity ??= [...vector];
+      const alpha = 1 - Math.exp(-dt / 1800);
+      this.gravity = this.gravity.map((v, i) => v + alpha * (vector[i] - v));
       vector = vector.map((v, i) => v - this.gravity[i]);
     }
+    const alpha = 1 - Math.exp(-dt / 35);
+    this.filtered = this.filtered ? this.filtered.map((v, i) => v + alpha * (vector[i] - v)) : vector;
+    vector = this.filtered;
+    if (Math.hypot(...vector) > 0.28) this.onActivity(t);
     if (this.axis === null) {
-      const strongest = vector.reduce((best, v, i) => Math.abs(v) > Math.abs(vector[best]) ? i : best, 0);
-      if (Math.abs(vector[strongest]) < 0.8 || t - this.lastRep < 300) return;
-      this.axis = strongest; this.direction = Math.sign(vector[strongest]); this.start = t; this.stage = 1;
+      const axis = vector.reduce((best, v, i) => Math.abs(v) > Math.abs(vector[best]) ? i : best, 0);
+      if (Math.abs(vector[axis]) < 0.65 || t - this.lastRep < 300) return;
+      this.axis = axis; this.direction = Math.sign(vector[axis]); this.start = t; this.stage = 1;
     }
+    if (t - this.start > 20000) { this.clearCycle(); return; }
     const v = vector[this.axis] * this.direction;
-    this.peak = Math.max(this.peak, Math.abs(v));
-    if (t - this.start > 12000) { this.clearCycle(); return; }
-    if (this.stage === 1 && v < -0.6) { this.stage = 2; this.quiet = null; }
-    else if (this.stage === 2 && v > 0.6) { this.stage = 3; this.quiet = null; }
-    if (Math.abs(v) < 0.22) {
-      this.quiet ??= t;
-      if (this.stage === 3) {
-        const duration = t - this.start;
-        if (duration >= 450 && this.peak >= 0.8) {
-          this.lastRep = t; this.onRep({ timestamp: t, duration });
+    if (this.stage === 1) this.peak = Math.max(this.peak, Math.abs(v));
+    const quiet = Math.abs(v) < 0.18;
+    if (this.stage === 1) {
+      if (v < -0.22) {
+        this.lobeSince ??= t;
+        if (t - this.lobeSince >= 50) { this.stage = 2; this.lobeSince = null; }
+      } else this.lobeSince = null;
+    } else if (this.stage === 2) {
+      if (quiet) {
+        this.quietSince ??= t;
+        if (t - this.quietSince >= 120) { this.held = true; this.lobeSince = null; }
+      } else {
+        this.quietSince = null;
+        if (this.held && !this.returnStarted) {
+          if (v < -0.18) {
+            this.lobeSince ??= t;
+            if (t - this.lobeSince >= 70) { this.returnStarted = true; this.lobeSince = null; }
+          } else this.lobeSince = null;
+        } else if (v > (this.held ? 0.18 : Math.max(0.35, this.peak * 0.3))) {
+          this.lobeSince ??= t;
+          if (t - this.lobeSince >= 80) { this.stage = 3; this.lobeSince = null; }
+        } else this.lobeSince = null;
+      }
+    } else if (this.stage === 3) {
+      if (quiet) {
+        this.quietSince ??= t;
+        if (t - this.quietSince >= 40) {
+          const duration = t - this.start;
+          if (duration >= 450) {
+            this.lastRep = t; this.clearCycle();
+            this.onRep({ timestamp: t, duration });
+          } else {
+            this.stage = 2; this.held = true; this.returnStarted = false; this.lobeSince = null;
+          }
         }
-        this.clearCycle();
-      } else if (this.stage < 3 && t - this.quiet > 1200) this.clearCycle();
-    } else if (this.stage === 3 && v < -0.22) {
-      const duration = t - this.start;
-      if (duration >= 450 && this.peak >= 0.8) { this.lastRep = t; this.onRep({ timestamp: t, duration }); }
-      this.clearCycle();
-    } else this.quiet = null;
+      } else if (v < -0.22) {
+        this.stage = 2; this.lobeSince = null; this.quietSince = null;
+      } else this.quietSince = null;
+    }
   }
 }

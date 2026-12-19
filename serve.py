@@ -14,7 +14,7 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent
 class Handler(SimpleHTTPRequestHandler):
     allowed = {"/", "/index.html", "/app.js", "/store.js", "/detector.js", "/audio.js",
-               "/coach.js", "/model-worker.js", "/styles.css", "/sw.js",
+               "/coach.js", "/catalog.js", "/model-worker.js", "/styles.css", "/sw.js",
                "/manifest.webmanifest", "/icon.svg", "/icon-192.png",
                "/icon-512.png", "/icon-maskable.png"}
 
