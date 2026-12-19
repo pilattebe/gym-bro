@@ -795,12 +795,18 @@ class BrowserTests(unittest.TestCase):
           const gap=new RepDetector(()=>{});gap.waitForStillness();
           for(const t of [0,100,200,1200,1300,1400,1500,1600,1700,1800,1900,2000,2100])gap.push({t,x:0,y:0,z:0});
           const before=gap.armed;gap.push({t:2200,x:0,y:0,z:0});
-          return {gravity:gravity.armed,filtered:gravity.filtered,before,after:gap.armed};
+          const jitter=new RepDetector(()=>{});jitter.waitForStillness();
+          for(let t=0;t<=1500;t+=100)jitter.push({t,x:t%200?.2:-.2,y:0,z:0});
+          const moving=jitter.armed;
+          for(let t=1600;t<=2600;t+=100)jitter.push({t,x:0,y:0,z:0});
+          return {gravity:gravity.armed,filtered:gravity.filtered,before,after:gap.armed,moving,settled:jitter.armed};
         }""")
         self.assertTrue(result["gravity"])
         self.assertEqual(result["filtered"], [0, 0, 0])
         self.assertFalse(result["before"])
         self.assertTrue(result["after"])
+        self.assertFalse(result["moving"])
+        self.assertTrue(result["settled"])
 
     def test_finish_difficulty_required_saved_and_in_coach_context(self):
         self.start(manual=True)
@@ -982,6 +988,66 @@ class BrowserTests(unittest.TestCase):
         self.assertIsNone(self.page.evaluate("spoken[0].voice"))
         self.page.get_by_role("combobox", name="Spoken voice", exact=True).select_option("")
         self.assertEqual(self.state()["settings"]["spokenVoice"], "")
+
+    def test_smooth_return_finishes_without_a_strong_braking_lobe(self):
+        result = self.page.evaluate("""async()=>{
+          const {RepDetector}=await import('./detector.js');
+          const top=[0,1.4,2,1.4,0,-1.4,-2,-1.4,0,...Array(8).fill(0)];
+          const down=[-.4,-.55,-.55,-.4,-.25,-.12,0,.08,.12,.08,0,...Array(10).fill(0)];
+          const run=(axis,sign,gravity)=>{
+            const reps=[],d=new RepDetector(r=>reps.push(r));d.waitForStillness();
+            let t=0;
+            const push=value=>{const v=[0,0,gravity?9.81:0];v[axis]+=sign*value;d.push({t,x:v[0],y:v[1],z:v[2],gravity});t+=80;};
+            Array(16).fill(0).forEach(push);
+            top.forEach(push);const atTop=reps.length;
+            down.forEach(push);const finished=reps.length;
+            Array(20).fill(0).forEach(push);
+            return {atTop,finished,reps};
+          };
+          return [run(0,1,false),run(1,-1,false),run(0,1,true)];
+        }""")
+        for run in result:
+            self.assertEqual(run["atTop"], 0)
+            self.assertEqual(run["finished"], 1)
+            self.assertEqual(len(run["reps"]), 1)
+        self.start()
+        self.page.evaluate("""()=>{
+          const values=[0,1.4,2,1.4,0,-1.4,-2,-1.4,0,...Array(8).fill(0),
+            -.4,-.55,-.55,-.4,-.25,-.12,0,.08,.12,.08,0,...Array(10).fill(0)];
+          window.smoothCycle=base=>values.forEach((x,i)=>emitMotion(base+i*80,x));
+          smoothCycle(1200);
+        }""")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.page.get_by_role("button", name="Finish set", exact=False).click()
+        self.page.evaluate("smoothCycle(7000)")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.assertEqual(self.state()["active"]["setIndex"], 1)
+
+    def test_idle_bias_calibration_and_smooth_return_with_sensor_offset(self):
+        result = self.page.evaluate("""async()=>{
+          const {RepDetector}=await import('./detector.js');
+          const run=(initial,later)=>{
+            const reps=[],d=new RepDetector(r=>reps.push(r));let t=0,offset=initial;
+            d.waitForStillness();
+            const push=x=>{d.push({t,x:x+offset,y:0,z:0});t+=80;};
+            Array(16).fill(0).forEach(push);
+            offset=later;Array(16).fill(0).forEach(push);
+            const top=[0,1.4,2,1.4,0,-1.4,-2,-1.4,0,...Array(8).fill(0)];
+            top.forEach(push);const held=reps.length;
+            const down=[-.4,-.55,-.55,-.4,-.25,-.12,0,.08,.12,.08,0,...Array(10).fill(0)];
+            down.forEach(push);
+            Array(20).fill(0).forEach(push);
+            const complete=reps.length;
+            [0,1.4,2,1.4,0,-1.4,-2].forEach(push);
+            t+=1000;Array(20).fill(0).forEach(push);
+            return {held,complete,afterGap:reps.length};
+          };
+          return [run(.22,.22),run(.1,.24)];
+        }""")
+        for run in result:
+            self.assertEqual(run["held"], 0)
+            self.assertEqual(run["complete"], 1)
+            self.assertEqual(run["afterGap"], 1)
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

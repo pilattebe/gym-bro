@@ -5,6 +5,7 @@ export class RepDetector {
   }
   reset() {
     this.last = null; this.lastRep = -Infinity; this.gravity = null; this.filtered = null;
+    this.bias = [0, 0, 0]; this.idleSince = null; this.idlePrevious = null;
     this.armed = true; this.stillSince = null; this.previous = null;
     this.clearCycle();
   }
@@ -15,6 +16,27 @@ export class RepDetector {
     this.axis = null; this.direction = 0; this.stage = 0; this.start = null;
     this.lobeSince = null; this.quietSince = null; this.held = false; this.returnStarted = false;
     this.peak = 0;
+    this.finishSince = null;
+  }
+  calibrateIdle(vector, t, gravity) {
+    // Quiet acceleration during a cycle can be constant-speed travel, not rest.
+    if (this.axis !== null) { this.idleSince = null; this.idlePrevious = null; return; }
+    const stable = this.idlePrevious !== null && Math.hypot(...vector.map((v, i) => v - this.idlePrevious[i])) < 0.06;
+    this.idlePrevious = [...vector];
+    const nearZero = gravity ? Math.abs(Math.hypot(...vector) - 9.81) < 0.3 : Math.hypot(...vector) < 0.25;
+    if (!stable || !nearZero) { this.idleSince = null; return; }
+    this.idleSince ??= t;
+    if (t - this.idleSince < 500) return;
+    if (gravity) this.gravity = [...vector];
+    else this.bias = [...vector];
+    this.filtered = [0, 0, 0];
+  }
+  complete(t) {
+    const duration = t - this.start;
+    if (duration < 450) return false;
+    this.lastRep = t; this.clearCycle();
+    this.onRep({ timestamp: t, duration });
+    return true;
   }
   push({ t, x, y, z, gravity = false }) {
     if (![t, x, y, z].every(Number.isFinite) || (this.last !== null && t <= this.last)) return;
@@ -22,29 +44,33 @@ export class RepDetector {
     if (dt > 700) {
       this.clearCycle(); this.filtered = null; this.gravity = null;
       this.stillSince = null; this.previous = null;
+      this.idleSince = null; this.idlePrevious = null;
       this.onActivity(t); dt = 20;
     }
     this.last = t;
     let vector = [x, y, z];
     if (!this.armed) {
       const still = gravity ? this.previous !== null && Math.abs(Math.hypot(...vector) - 9.81) < 0.3
-        && Math.hypot(...vector.map((v, i) => v - this.previous[i])) < 0.12 : Math.hypot(...vector) < 0.18;
+        && Math.hypot(...vector.map((v, i) => v - this.previous[i])) < 0.12 : Math.hypot(...vector) < 0.25
+        && (this.previous === null || Math.hypot(...vector.map((v, i) => v - this.previous[i])) < 0.06);
       this.previous = [...vector];
-      if (!still) { this.stillSince = null; this.onActivity(t); return; }
+      if (!still) { this.stillSince = !gravity && Math.hypot(...vector) < 0.25 ? t : null; this.onActivity(t); return; }
       this.stillSince ??= t;
       if (t - this.stillSince < 1000) return;
       this.armed = true;
       this.gravity = gravity ? [...vector] : null;
-      this.filtered = gravity ? [0, 0, 0] : [...vector];
+      this.bias = gravity ? [0, 0, 0] : [...vector];
+      this.filtered = [0, 0, 0];
       this.clearCycle();
       return;
     }
+    this.calibrateIdle(vector, t, gravity);
     if (gravity) {
       this.gravity ??= [...vector];
       const alpha = 1 - Math.exp(-dt / 1800);
       this.gravity = this.gravity.map((v, i) => v + alpha * (vector[i] - v));
       vector = vector.map((v, i) => v - this.gravity[i]);
-    }
+    } else vector = vector.map((v, i) => v - this.bias[i]);
     const alpha = 1 - Math.exp(-dt / 35);
     this.filtered = this.filtered ? this.filtered.map((v, i) => v + alpha * (vector[i] - v)) : vector;
     vector = this.filtered;
@@ -66,8 +92,13 @@ export class RepDetector {
     } else if (this.stage === 2) {
       if (quiet) {
         this.quietSince ??= t;
+        if (this.returnStarted && Math.hypot(...vector) < 0.1) {
+          this.finishSince ??= t;
+          if (t - this.finishSince >= 200 && this.complete(t)) return;
+        } else this.finishSince = null;
         if (t - this.quietSince >= 120) { this.held = true; this.lobeSince = null; }
       } else {
+        this.finishSince = null;
         this.quietSince = null;
         if (this.held && !this.returnStarted) {
           if (v < -0.18) {
@@ -83,11 +114,7 @@ export class RepDetector {
       if (quiet) {
         this.quietSince ??= t;
         if (t - this.quietSince >= 40) {
-          const duration = t - this.start;
-          if (duration >= 450) {
-            this.lastRep = t; this.clearCycle();
-            this.onRep({ timestamp: t, duration });
-          } else {
+          if (!this.complete(t)) {
             this.stage = 2; this.held = true; this.returnStarted = false; this.lobeSince = null;
           }
         }
