@@ -1,0 +1,7 @@
+.tools/
+.cache/
+__pycache__/
+*.pyc
+tests/overview-*.png
+tests/live-*.png
+_site/
