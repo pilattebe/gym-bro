@@ -1,6 +1,7 @@
 export class AudioCues {
   constructor(settings) { this.settings = settings; this.context = null; this.sequence = 0; }
   async activate() {
+    window.speechSynthesis?.resume();
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
@@ -28,13 +29,13 @@ export class AudioCues {
     for (const oscillator of this.cueOscillators || []) { try { oscillator.stop(); } catch { /* Already stopped. */ } }
     this.cueOscillators = [];
   }
-  cue(event, message) {
+  cue(event, message, preview = false) {
     const p = this.settings;
-    if (p.muted || !p.events[event] || !this.context || this.context.state !== "running") return;
+    if (p.muted || (!preview && !p.events[event])) return;
     const token = ++this.sequence;
-    this.background?.gain.setTargetAtTime(0.002 * p.volume, this.context.currentTime, 0.025);
+    if (this.background) this.background.gain.setTargetAtTime(0.002 * p.volume, this.context.currentTime, 0.025);
     const restore = () => { if (token === this.sequence) this.sync(); };
-    if (p.tones) {
+    if (p.tones && this.context?.state === "running") {
       const oscillator = this.context.createOscillator(), gain = this.context.createGain();
       oscillator.frequency.value = event === "target" ? 880 : 660;
       gain.gain.setValueAtTime(p.volume * 0.12, this.context.currentTime);
@@ -48,6 +49,7 @@ export class AudioCues {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(message); utterance.volume = p.volume;
       utterance.onend = restore; utterance.onerror = restore;
+      window.speechSynthesis.resume();
       window.speechSynthesis.speak(utterance);
     }
     setTimeout(restore, p.speech ? 8000 : 350);

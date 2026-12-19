@@ -45,7 +45,7 @@ export function context(data) {
     goals: data.settings.goals, instructions: data.settings.instructions, library: data.exercises,
     active: data.active ? { exerciseId: data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId,
       phase: data.active.phase, setNumber: data.active.setIndex + 1, targetSets: data.active.plannedSets } : null,
-    history: data.sessions.map(s => ({ exerciseId: s.exerciseId, date: s.date, targetSets: s.targetSets, completed: !!s.completedAt,
+    history: data.sessions.map(s => ({ exerciseId: s.exerciseId, date: s.date, targetSets: s.targetSets, difficulty: s.difficulty, completed: !!s.completedAt,
       sets: s.sets.map(set => ({ target: set.target, load: set.load, duration: set.duration, rest: set.rest, finished: set.finished,
         reps: set.reps.map((r, i) => ({ number: i + 1, timestamp: r.at, duration: r.duration, source: r.source })),
         coaching: set.coach || null }))
@@ -68,18 +68,20 @@ export function promptContext(data) {
     limits: { loadKg: [0, 1000], targetReps: [1, 100], targetSets: [1, 20], restSeconds: [0, 1800] },
     exerciseColumns: ["index", "name", "group", "loadKg", "incrementKg", "targetReps", "targetSets", "restSeconds", "assistance", "instructions"],
     exercises: data.exercises.map((e, i) => [i, e.name, e.group, e.load, e.increment, e.target, suggestedSets(data, e.id), e.rest, !!e.assisted, e.instructions]),
-    lifetimeColumns: ["exerciseIndex", "sessions", "sets", "reps", "targetReps", "targetsMet", "minKg", "maxKg", "approxMeanRepMs", "acceptedAdvice", "declinedAdvice"],
+    lifetimeColumns: ["exerciseIndex", "sessions", "sets", "reps", "targetReps", "targetsMet", "minKg", "maxKg", "approxMeanRepMs", "acceptedAdvice", "declinedAdvice", "meanDifficultyOutOf10"],
     lifetime: data.exercises.map((e, i) => {
       const sessions = data.sessions.filter(s => s.exerciseId === e.id);
       const sets = sessions.flatMap(s => s.sets);
       const reps = sets.flatMap(s => s.reps);
       const timed = reps.filter(r => r.source !== "correction" && r.duration > 0);
       const advice = sets.flatMap(s => s.coach?.suggestions || []);
+      const ratings = sessions.filter(s => s.difficulty !== undefined).map(s => s.difficulty);
       return [i, sessions.length, sets.length, reps.length, sets.reduce((n, s) => n + s.target, 0),
         sets.filter(s => s.reps.length >= s.target).length,
         sets.length ? Math.min(...sets.map(s => s.load)) : null, sets.length ? Math.max(...sets.map(s => s.load)) : null,
         timed.length ? Math.round(timed.reduce((n, r) => n + r.duration, 0) / timed.length) : null,
-        advice.filter(a => a.state === "accepted").length, advice.filter(a => a.state === "denied").length];
+        advice.filter(a => a.state === "accepted").length, advice.filter(a => a.state === "denied").length,
+        ratings.length ? rounded(ratings.reduce((n, rating) => n + rating, 0) / ratings.length) : null];
     }),
     // Every decision contributes to lifetime counts; retain the latest response per advice type.
     recentDecisions: data.exercises.flatMap((e, i) => {
@@ -92,7 +94,7 @@ export function promptContext(data) {
     }),
     knownLoads: data.exercises.map((e, i) => [i, [...new Set(data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets.map(set => set.load)))]]),
     recentWork: data.sessions.slice(-3).map(s => ({ exerciseIndex: data.exercises.findIndex(e => e.id === s.exerciseId), date: s.date,
-      targetSets: s.targetSets || 5, sets: s.sets.map(set => [set.load, set.reps.length, set.target, Math.round(set.duration), set.finished]) }))
+      targetSets: s.targetSets || 5, difficulty: s.difficulty, sets: s.sets.map(set => [set.load, set.reps.length, set.target, Math.round(set.duration), set.finished]) }))
   };
 }
 function setPolicy(data, sessionId, setId) {

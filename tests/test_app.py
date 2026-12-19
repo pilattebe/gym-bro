@@ -84,6 +84,7 @@ class BrowserTests(unittest.TestCase):
 
     def finish(self):
         self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        self.page.get_by_label("How difficult was it?").select_option("5")
         self.page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
         expect(self.page.locator(".session-dialog")).to_be_visible()
 
@@ -319,7 +320,6 @@ class BrowserTests(unittest.TestCase):
         self.navigate("Settings")
         expect(self.page.get_by_role("button", name="Export complete backup")).to_be_disabled()
         self.page.get_by_label("Global instructions", exact=True).fill("Must not overwrite saved data.")
-        self.page.get_by_role("button", name="Save preferences").click()
         expect(self.page.locator("#storage-warning")).to_contain_text("preserved")
         stored = self.page.evaluate("(key)=>localStorage[key]", KEY)
         self.assertEqual(stored, original)
@@ -446,7 +446,6 @@ class BrowserTests(unittest.TestCase):
         self.navigate("Settings")
         self.page.get_by_label("Spoken cues", exact=True).check()
         self.page.get_by_label("Global instructions", exact=True).fill("Only meaningful milestones.")
-        self.page.get_by_role("button", name="Save preferences").click()
         self.assertTrue(self.state()["settings"]["speech"])
         self.assertEqual(self.state()["settings"]["instructions"], "Only meaningful milestones.")
         self.page.get_by_role("button", name="Enable & test audio").click()
@@ -676,7 +675,6 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_label("Finish set after inactivity", exact=False).fill("0")
         self.page.get_by_label("Volume", exact=True).press("Home")
         self.page.get_by_label("Training goals").fill("Train consistently.")
-        self.page.get_by_role("button", name="Save preferences").click()
         self.assertEqual(self.state()["settings"]["mode"], "manual")
         self.assertEqual(self.state()["settings"]["inactivity"], 0)
         self.page.get_by_role("button", name="Request persistent storage").click()
@@ -795,6 +793,124 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["filtered"], [0, 0, 0])
         self.assertFalse(result["before"])
         self.assertTrue(result["after"])
+
+    def test_finish_difficulty_required_saved_and_in_coach_context(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        self.assertEqual(self.state()["active"]["phase"], "paused")
+        self.page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
+        self.assertIsNone(self.state()["sessions"][0]["completedAt"])
+        self.page.get_by_label("How difficult was it?").select_option("10")
+        self.page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
+        expect(self.page.locator(".session-dialog")).to_contain_text("Difficulty: 10/10")
+        result = self.page.evaluate("""async()=>{
+          const data=JSON.parse(localStorage.getItem('gym-bro-v1'));
+          const {validate}=await import('./store.js'),{context,promptContext}=await import('./coach.js');
+          validate(data);const full=context(data),prompt=promptContext(data);
+          let rejected=0;
+          for(const value of [0,11,1.5,'hard']){
+            const invalid=structuredClone(data);invalid.sessions[0].difficulty=value;
+            try{validate(invalid)}catch{rejected++}
+          }
+          return {full,prompt,rejected};
+        }""")
+        self.assertEqual(result["full"]["history"][0]["difficulty"], 10)
+        self.assertEqual(result["prompt"]["recentWork"][0]["difficulty"], 10)
+        self.assertEqual(result["rejected"], 4)
+        self.page.reload()
+        self.assertEqual(self.state()["sessions"][0]["difficulty"], 10)
+        self.navigate("History")
+        self.page.locator(".session-row").click()
+        expect(self.page.locator(".session-dialog")).to_contain_text("Difficulty: 10/10")
+
+    def test_discard_current_and_saved_workout_preserves_library_and_history(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        earlier = self.state()["sessions"][0]
+        library = self.state()["exercises"]
+        self.page.get_by_role("button", name="Close dialog").click()
+        self.navigate("Overview")
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        self.page.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertEqual(len(self.state()["sessions"]), 2)
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        self.page.locator("dialog").get_by_role("button", name="Discard workout", exact=True).click()
+        self.assertIsNone(self.state()["active"])
+        self.assertEqual(self.state()["sessions"], [earlier])
+        self.assertEqual(self.state()["exercises"], library)
+        self.page.locator(".session-row").click()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.page.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertEqual(self.state()["sessions"], [earlier])
+        self.page.locator(".session-row").click()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.page.reload()
+        self.assertEqual(self.state()["sessions"], [])
+        self.assertEqual(self.state()["exercises"], library)
+
+    def test_settings_autosave_without_blur_or_submit(self):
+        expect(self.page.locator(".topbar")).not_to_contain_text("LOCAL-FIRST")
+        self.navigate("Settings")
+        expect(self.page.get_by_role("button", name="Save preferences")).to_have_count(0)
+        volume = self.page.get_by_label("Volume", exact=True)
+        volume.press("End")
+        self.assertEqual(self.state()["settings"]["volume"], 1)
+        self.page.get_by_label("Spoken cues", exact=True).uncheck()
+        self.assertFalse(self.state()["settings"]["speech"])
+        self.page.get_by_label("Rep input mode").select_option("manual")
+        self.assertEqual(self.state()["settings"]["mode"], "manual")
+        instructions = self.page.get_by_label("Global instructions", exact=True)
+        instructions.fill("Keep advice brief.")
+        expect(instructions).to_be_focused()
+        self.assertEqual(self.state()["settings"]["instructions"], "Keep advice brief.")
+        inactivity = self.page.get_by_label("Finish set after inactivity", exact=False)
+        inactivity.fill("40")
+        self.assertEqual(self.state()["settings"]["inactivity"], 3)
+        inactivity.fill("")
+        self.assertEqual(self.state()["settings"]["inactivity"], 3)
+        inactivity.fill("2.5")
+        self.assertEqual(self.state()["settings"]["inactivity"], 2.5)
+        self.page.get_by_label("Mute all app audio", exact=True).check()
+        expect(self.page.get_by_role("button", name="Unmute audio", exact=True)).to_be_visible()
+        self.page.reload()
+        self.navigate("Settings")
+        expect(volume).to_have_value("1")
+        expect(self.page.get_by_role("textbox", name="Global instructions", exact=True)).to_have_value("Keep advice brief.")
+        self.assertEqual(self.state()["settings"]["inactivity"], 2.5)
+        expect(self.page.locator("#main")).to_contain_text("Installation is optional, including for coaching.")
+
+    def test_speech_uses_autosaved_volume_without_running_web_audio(self):
+        self.page.evaluate("""()=>{
+          window.spoken=[];
+          Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
+            cancel(){},resume(){window.speechResumed=true;},
+            speak(utterance){spoken.push({text:utterance.text,volume:utterance.volume});}
+          }});
+        }""")
+        self.navigate("Settings")
+        self.page.get_by_label("Volume", exact=True).press("End")
+        self.page.get_by_label("Workout start", exact=True).uncheck()
+        self.page.get_by_role("button", name="Enable & test audio").click()
+        self.assertEqual(self.page.evaluate("spoken[0].volume"), 1)
+        self.assertTrue(self.page.evaluate("speechResumed"))
+        result = self.page.evaluate("""async()=>{
+          const {AudioCues}=await import('./audio.js');
+          const p=JSON.parse(localStorage.getItem('gym-bro-v1')).settings;
+          const audio=new AudioCues(p);
+          audio.context={state:'suspended'};
+          p.volume=.25;audio.cue('set','Quiet cue');
+          p.volume=1;audio.cue('set','Loud cue');
+          p.muted=true;audio.cue('set','Muted cue');
+          p.muted=false;p.speech=false;audio.cue('set','Disabled speech');
+          return spoken;
+        }""")
+        self.assertEqual([item["volume"] for item in result], [1, .25, 1])
+        self.assertEqual([item["text"] for item in result], ["Ready when you are.", "Quiet cue", "Loud cue"])
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

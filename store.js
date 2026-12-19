@@ -59,6 +59,7 @@ export function validate(data) {
     assert(safeId(s.id) && exerciseIds.has(s.exerciseId) && text(s.date, 100) && Number.isFinite(Date.parse(s.date)) && Array.isArray(s.sets), "Invalid session association.");
     assert(s.completedAt === null || (text(s.completedAt, 100) && Number.isFinite(Date.parse(s.completedAt))), "Invalid completion date.");
     assert(s.targetSets === undefined || (Number.isInteger(s.targetSets) && bounds(s.targetSets, 1, 20)), "Invalid session target.");
+    assert(s.difficulty === undefined || (Number.isInteger(s.difficulty) && bounds(s.difficulty, 1, 10)), "Invalid workout difficulty.");
     for (const set of s.sets) {
       assert(safeId(set.id) && !allSetIds.has(set.id), "Duplicate or invalid set.");
       allSetIds.add(set.id);

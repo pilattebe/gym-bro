@@ -75,7 +75,7 @@ function render() {
     <div class="nav-caption">YOUR TRAINING SPACE</div><nav aria-label="Main navigation">${nav()}</nav>
     <div class="sidebar-bottom"><div class="privacy-mark">${icon("lock")}<span>Just you. Just your data.</span></div><p>Built for the work.<br>Not the distractions.</p><span class="version">GYM BRO / V1.0</span></div></aside>
     <div class="workspace"><header class="topbar"><a class="mobile-brand" href="./">gymbro<b>.</b></a><span class="breadcrumb">YOUR TRAINING / <strong>${page === "live" ? "LIVE WORKOUT" : page.toUpperCase()}</strong></span>
-      <div class="top-actions">${active && page !== "live" ? '<button class="pill live-pill" data-page="live"><i></i> Back to workout</button>' : '<span class="local-pill"><i></i> LOCAL-FIRST</span>'}
+      <div class="top-actions">${active && page !== "live" ? '<button class="pill live-pill" data-page="live"><i></i> Back to workout</button>' : ""}
       <button class="icon-button" data-action="mute" aria-label="${data.settings.muted ? "Unmute audio" : "Mute audio"}">${icon(data.settings.muted ? "mute" : "sound")}</button></div></header>
       <div id="storage-warning" class="storage-warning" role="alert" ${storageError ? "" : "hidden"}>${escape(storageError)}</div>
       <main id="main">${page === "home" ? home() : page === "exercises" ? exercisesPage() : page === "history" ? historyPage() : page === "coach" ? coachPage() : page === "settings" ? settingsPage() : livePage()}</main>
@@ -178,9 +178,9 @@ function settingsPage() {
     <h2>Audio & cues</h2><p>Enable audio with a tap. Visual controls always work.</p>
     ${toggle("muted", "Mute all app audio", p.muted)}${toggle("tones", "Short tones", p.tones)}${toggle("speech", "Spoken cues", p.speech)}${toggle("background", "App background focus tone", p.background)}
     <label class="field">Volume<input type="range" name="volume" min="0" max="1" step="0.05" value="${p.volume}"></label><fieldset><legend>Play cues for</legend>${Object.entries({start:"Workout start",set:"Set completion",rest:"Rest completion",target:"Target milestone",coach:"Coach messages"}).map(([k, label]) => toggle(`event-${k}`, label, p.events[k])).join("")}</fieldset><p class="fine-print">App-controlled background audio ducks during cues and smoothly restores. Gym Bro cannot control music or audio in other apps.</p><button type="button" class="button secondary" data-action="test-audio">Enable & test audio</button>
-    <h2 class="settings-subheading">Coach instructions</h2><label class="field">Training goals<textarea name="goals" maxlength="20000">${escape(p.goals)}</textarea></label><label class="field">Global instructions<textarea name="instructions" maxlength="20000" placeholder="What should your coach keep in mind?">${escape(p.instructions)}</textarea></label><button class="button" type="submit">Save preferences</button></form>
+    <h2 class="settings-subheading">Coach instructions</h2><label class="field">Training goals<textarea name="goals" maxlength="20000">${escape(p.goals)}</textarea></label><label class="field">Global instructions<textarea name="instructions" maxlength="20000" placeholder="What should your coach keep in mind?">${escape(p.instructions)}</textarea></label><p class="fine-print">Changes save automatically. Voice volume also depends on your phone's media volume.</p></form>
     <div><section class="panel settings-panel"><h2>Your data stays yours.</h2><p>Exercises, workouts, preferences, instructions, and conversations are stored in this browser's localStorage. No account, analytics, or cloud sync. Private browsing and clearing browser data can remove records.</p><div class="button-stack"><button class="button secondary" data-action="export" ${damaged ? "disabled" : ""}>${icon("download")} Export complete backup</button>${damaged && savedRaw !== undefined ? '<button class="button secondary" data-action="export-original">Export unreadable original data</button>' : ""}<label class="button secondary file-label">${icon("plus")} Import backup<input id="import-file" type="file" accept=".json,application/json"></label><button class="button secondary" data-action="persist-storage">Request persistent storage</button></div><p class="fine-print">Imports are validated and previewed. Choose merge or replace, then explicitly confirm. Model files are not included in backups.</p></section>
-    <section class="panel settings-panel"><h2>Install & offline</h2><p>Use Chrome's Install app, or Safari's Share → Add to Home Screen. After the first successful load, the workout app works offline. Motion requires HTTPS (localhost works for development).</p><button class="button secondary" data-action="install">Install Gym Bro</button></section>
+    <section class="panel settings-panel"><h2>Install & offline</h2><p>Use Chrome's Install app, or Safari's Share → Add to Home Screen. Installation is optional, including for coaching. The coach requires usable WebGPU and enough device memory in both Safari and the installed app. After the first successful load, the workout app works offline. Motion requires HTTPS (localhost works for development).</p><button class="button secondary" data-action="install">Install Gym Bro</button></section>
     <section class="panel settings-panel"><h2>Clear local content</h2><p>Download a backup before removing anything. Resetting restores the full base exercise library.</p><div class="button-stack"><button class="button secondary" data-action="clear-history">Clear workout history</button><button class="button secondary" data-action="clear-conversation">Clear coach conversation</button><button class="button secondary" data-action="clear-model">Remove downloaded model</button><button class="button danger" data-action="delete-all">Reset all local data</button></div></section></div></div>`;
 }
 function toggle(name, label, checked) { return `<label class="toggle-row"><span>${label}</span><input type="checkbox" name="${name}" ${checked ? "checked" : ""}><span class="toggle" aria-hidden="true"></span></label>`; }
@@ -395,13 +395,31 @@ function nextSet(preserveCycle = false) {
 }
 function finishWorkout() {
   if (!data.active) return;
-  confirmAction("Finish this workout?", "Your sets, actual loads, and rep events will be saved. The active set will end and all timers, motion processing, and audio will stop.", "Finish workout", () => {
+  pause();
+  openDialog("Finish this workout?", `<p>Your workout is paused while you decide. Save your sets and feedback, or discard only this workout. Your exercise library and earlier workouts remain.</p><form id="finish-workout-form"><label class="field">How difficult was it?<select name="difficulty" required><option value="">Choose difficulty</option>${Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}">${i + 1}${i === 0 ? " · Very easy" : i === 4 ? " · Moderate" : i === 7 ? " · Hard" : i === 9 ? " · Maximum effort" : ""}</option>`).join("")}</select></label><div class="dialog-actions"><button type="button" class="text-button danger-text" data-action="discard-workout" data-id="${session().id}">Discard workout</button><button type="button" class="button secondary" data-action="close-dialog">Cancel</button><button type="submit" class="button">Finish workout</button></div></form>`, form => {
+    const difficulty = Number(form.get("difficulty"));
+    if (!Number.isInteger(difficulty) || !bounds(difficulty, 1, 10) || !data.active) return;
+    dialog.close();
     stopSensor(); audio.stop(); stopVoice(); wakeLock?.release();
     const s = session(), set = currentSet(); set.finished = true; set.duration = data.active.elapsed;
-    queueSetCoach(s.id, set.id);
+    s.difficulty = difficulty;
     s.completedAt = new Date().toISOString(); exercise(s.exerciseId).load = data.active.load;
+    queueSetCoach(s.id, set.id);
     data.active = null; save(); page = "history"; render(); showSession(s.id);
   });
+}
+function discardWorkout(id) {
+  const discard = () => {
+    if (data.active?.sessionId === id) {
+      stopSensor(); audio.stop(); stopVoice(); wakeLock?.release(); data.active = null;
+    }
+    data.sessions = data.sessions.filter(s => s.id !== id);
+    dialog.close(); save(true); page = data.active ? "live" : "history"; render();
+    notify("Workout discarded. Your exercise library and earlier workouts are unchanged.");
+  };
+  if (!data.sessions.some(s => s.id === id)) return;
+  if (data.active?.sessionId === id) discard();
+  else confirmAction("Discard this workout?", "This removes only this workout, its reps and feedback. Your exercise library and other workouts remain.", "Discard workout", discard);
 }
 function changeLoad(value) {
   const a = data.active; if (!a || !bounds(value, 0, 1000)) return notify("Load must be between 0 and 1,000 kg.");
@@ -515,6 +533,8 @@ function showSession(id) {
   const best = Math.max(0, ...s.sets.map(set => set.load));
   openDialog(escape(e?.name), `<div class="session-dialog"><p>${fullDate(s.date)} · ${s.sets.length} sets · ${s.sets.reduce((n, set) => n + set.reps.length, 0)} reps</p>${best > Math.max(0, ...previous) && previous.length ? `<div class="personal-best">${icon("spark")} New recorded load best: ${best} kg</div>` : ""}<p class="fine-print">${cadenceText(s.sets)} Browser timing is approximate, not a movement measurement.</p>${s.sets.map((set, index) => `<article class="set-history"><div class="section-heading"><h3>Set ${index + 1}</h3><button class="text-button" data-action="edit-set" data-session="${s.id}" data-id="${set.id}">Edit set ${icon("edit")}</button></div><p>${escape(recap(set))}</p><p class="fine-print">Active time ${time(set.duration)} · Planned rest ${set.rest}s · Recorded rest ${set.restTaken === undefined ? "unknown" : `~${Math.round(set.restTaken)}s`}${index > 0 && set.load !== s.sets[index - 1].load ? ` · Load ${set.load > s.sets[index - 1].load ? "increased" : "decreased"} from ${s.sets[index - 1].load} kg` : ""}</p><div class="rep-chips">${set.reps.map((rep, n) => `<span title="${rep.source === "correction" ? "Manual correction" : "Detected motion cycle"}">#${n + 1} <b>${rep.source === "correction" ? "corrected" : `~${(rep.duration / 1000).toFixed(1)}s`}</b><small>@ ~${time(rep.at)}</small></span>`).join("") || '<span>No reps recorded</span>'}</div></article>`).join("")}<p class="session-next">${s.sets.some(set => set.reps.length < set.target) ? "Next time: consider holding the load while you work toward your target." : s.sets.length ? "Targets reached. Consider a small load increase next time if it feels appropriate." : "No sets remain in this session."}</p></div>`);
   dialog.querySelectorAll(".set-history").forEach((el, index) => el.insertAdjacentHTML("beforeend", `<div data-saved-advice="${s.sets[index].id}">${historyCoach(s.sets[index])}</div>`));
+  if (s.difficulty !== undefined) dialog.querySelector(".session-dialog").insertAdjacentHTML("afterbegin", `<p><strong>Difficulty: ${s.difficulty}/10</strong></p>`);
+  dialog.querySelector(".session-dialog").insertAdjacentHTML("beforeend", `<button type="button" class="text-button danger-text" data-action="discard-workout" data-id="${s.id}">Discard workout</button>`);
 }
 function editSet(sessionId, setId) {
   const s = data.sessions.find(s => s.id === sessionId), set = s?.sets.find(x => x.id === setId);
@@ -645,6 +665,7 @@ document.addEventListener("click", async event => {
     case "finish-set": finishSet(); break;
     case "next-set": await nextSet(); break;
     case "finish-workout": finishWorkout(); break;
+    case "discard-workout": discardWorkout(id); break;
     case "load-minus": changeLoad(data.active.load - data.active.increment); break;
     case "load-plus": changeLoad(data.active.load + data.active.increment); break;
     case "exact-load":
@@ -659,8 +680,15 @@ document.addEventListener("click", async event => {
     }
     case "clear-filters": historyExercise = ""; historyDate = ""; render(); break;
     case "mute": data.settings.muted = !data.settings.muted; if (data.settings.muted) audio.stop(); else if (data.active?.phase !== "paused") await audio.activate(); save(); render(); break;
-    case "test-audio": if (data.active?.phase === "paused") return notify("Resume your workout before playing audio.");
-      if (await audio.activate()) { audio.cue("start", "Ready when you are."); notify(data.settings.muted ? "Audio is muted. Unmute to hear cues." : "Audio enabled."); } else notify("Audio unavailable. Visual controls still work."); break;
+    case "test-audio": {
+      if (data.active?.phase === "paused") return notify("Resume your workout before playing audio.");
+      const activation = audio.activate();
+      audio.cue("start", "Ready when you are.", true);
+      const activated = await activation;
+      if (!data.settings.speech && activated) audio.cue("start", "Ready when you are.", true);
+      notify(data.settings.muted ? "Audio is muted. Unmute to hear cues." : activated || (data.settings.speech && window.speechSynthesis) ? "Audio enabled. Use your phone's media volume for loudness." : "Audio unavailable. Visual controls still work.");
+      break;
+    }
     case "export": exportData(); break;
     case "export-original": exportData(true); break;
     case "delete-all":
@@ -690,6 +718,7 @@ document.addEventListener("click", async event => {
   }
 });
 document.addEventListener("change", event => {
+  if (event.target.closest("#settings-form")) saveSettings(event.target);
   if (event.target.name?.startsWith("remove-")) {
     const duration = document.querySelector(`[name="duration-${event.target.name.slice(7)}"]`);
     if (duration) duration.disabled = event.target.checked;
@@ -704,18 +733,25 @@ document.addEventListener("change", event => {
   }
 });
 document.addEventListener("input", event => {
+  if (event.target.closest("#settings-form")) saveSettings(event.target);
   if (event.target.id === "library-search") { librarySearch = event.target.value; document.querySelector("#library-results").innerHTML = groupedLibrary(dialog.open); }
 });
-document.addEventListener("submit", event => {
-  if (event.target.id === "settings-form") {
-    event.preventDefault(); const form = new FormData(event.target), p = data.settings;
-    for (const k of ["muted", "tones", "speech", "background"]) p[k] = form.has(k);
-    p.volume = Number(form.get("volume")); p.goals = String(form.get("goals")); p.instructions = String(form.get("instructions"));
-    p.mode = String(form.get("mode")); p.inactivity = Number(form.get("inactivity"));
-    for (const k of ["start", "set", "rest", "target", "coach"]) p.events[k] = form.has(`event-${k}`);
-    if (p.muted || data.active?.phase === "paused") audio.stop(); else audio.sync();
-    if (save(true)) notify("Preferences saved."); render();
+function saveSettings(input) {
+  if (!input.checkValidity() || (input.type === "number" && input.value === "")) return;
+  const p = data.settings, name = input.name;
+  if (name.startsWith("event-")) p.events[name.slice(6)] = input.checked;
+  else if (input.type === "checkbox") p[name] = input.checked;
+  else p[name] = input.type === "number" || input.type === "range" ? Number(input.value) : input.value;
+  if (p.muted || data.active?.phase === "paused") audio.stop(); else audio.sync();
+  if (name === "muted") {
+    const button = document.querySelector(".top-actions [data-action='mute']");
+    button.setAttribute("aria-label", p.muted ? "Unmute audio" : "Mute audio");
+    button.innerHTML = icon(p.muted ? "mute" : "sound");
   }
+  save(true);
+}
+document.addEventListener("submit", event => {
+  if (event.target.id === "settings-form") event.preventDefault();
   if (event.target.id === "coach-form") { event.preventDefault(); const message = new FormData(event.target).get("message"); event.target.reset(); sendCoach(String(message)); }
 });
 document.addEventListener("visibilitychange", () => {

@@ -52,9 +52,15 @@ After a recorded rep, three seconds of stillness finishes the set. Motion detect
 
 The default target is five sets, but it is guidance: 6/5 and beyond continue until you explicitly finish the workout. Keep the app visible; backgrounding pauses tracking and rest. Screen wake lock is requested where available. Clearing workout history preserves your customized library; resetting all data restores the complete base library.
 
+Finishing pauses the workout and asks for difficulty from 1 (very easy) to 10 (maximum effort). Feedback is saved in history/backups and included in coach context. Discard the current workout from the finish dialog, or discard a saved workout from its summary with confirmation; neither deletes the exercise library or other workouts.
+
+Settings save immediately without a submit button. Invalid or empty numeric edits preserve the last valid value. Spoken cues use the saved volume independently of Web Audio availability; the test button previews audio even when workout-start cues are disabled. Your phone's media volume still controls overall loudness.
+
 ## Local coach
 
 The coach automatically loads and caches **WebLLM 0.2.84 / Qwen2.5-0.5B**. It probes worker WebGPU before loading and falls back to foreground WebGPU when workers cannot use the GPU or fail to initialize. This addresses browsers that expose WebGPU in the window but not in workers. A 4096-token context and 128-token prefill chunks reduce memory peaks and yield more frequently in foreground mode. The Coach screen displays the selected backend and actual failure details; per-set failures also preserve the error.
+
+Installation is optional: coaching runs in a regular HTTPS browser tab as well as an installed PWA. Installing does not remove WebGPU or device-memory requirements.
 
 It chooses q4f16 when the relevant adapters support `shader-f16`, otherwise q4f32. Approximately **280 MB of weights**, runtime/tokenizer downloads, and roughly **1 GB or more GPU memory** are needed. Downloads come from a public CDN and model provider; inference and prompts stay local. Loading or unavailable AI does not disable tracking. Removing the model disables reloading until you explicitly retry. A browser with no usable WebGPU adapter cannot run WebLLM; update iOS/Safari rather than silently switching to a remote service.
 
