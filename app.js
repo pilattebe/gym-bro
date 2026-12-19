@@ -2,7 +2,7 @@ import { KEY, uid, defaults, load, validate, migrate, merge, recap, bounds } fro
 import { GROUPS } from "./catalog.js";
 import { RepDetector, OrientationGuard } from "./detector.js";
 import { AudioCues } from "./audio.js";
-import { LocalCoach } from "./coach.js";
+import { LocalCoach, nextExerciseOptions, nextExerciseAdvice, suggestedSets } from "./coach.js";
 
 const loaded = load();
 let data = loaded.data, damaged = loaded.damaged, storageError = loaded.error;
@@ -47,8 +47,11 @@ const icon = name => {
 };
 function notify(message) {
   const toast = document.querySelector("#toast");
-  toast.textContent = message; toast.classList.add("show");
-  clearTimeout(notify.timer); notify.timer = setTimeout(() => toast.classList.remove("show"), 6000);
+  message = typeof message === "string" ? message.trim() : "";
+  clearTimeout(notify.timer);
+  toast.textContent = message; toast.hidden = !message;
+  toast.classList.toggle("show", !!message);
+  if (message) notify.timer = setTimeout(() => { toast.classList.remove("show"); toast.hidden = true; }, 6000);
 }
 function save(invalidate = false) {
   if (invalidate) coach.invalidate();
@@ -79,7 +82,7 @@ function render() {
       <div class="top-actions">${active && page !== "live" ? '<button class="pill live-pill" data-page="live"><i></i> Back to workout</button>' : ""}
       <button class="icon-button" data-action="mute" aria-label="${data.settings.muted ? "Unmute audio" : "Mute audio"}">${icon(data.settings.muted ? "mute" : "sound")}</button></div></header>
       <div id="storage-warning" class="storage-warning" role="alert" ${storageError ? "" : "hidden"}>${escape(storageError)}</div>
-      <main id="main">${page === "home" ? home() : page === "exercises" ? exercisesPage() : page === "history" ? historyPage() : page === "coach" ? coachPage() : page === "settings" ? settingsPage() : livePage()}</main>
+      <main id="main" class="${page === "coach" ? "coach-page" : ""}">${page === "home" ? home() : page === "exercises" ? exercisesPage() : page === "history" ? historyPage() : page === "coach" ? coachPage() : page === "settings" ? settingsPage() : livePage()}</main>
       <footer class="footer"><span>Small steps. Stronger you.</span><span>${icon("lock")} Stored on this device</span></footer></div>
       <nav class="mobile-nav" aria-label="Mobile navigation">${nav()}</nav>`;
   document.body.classList.toggle("in-workout", page === "live");
@@ -102,6 +105,7 @@ function home() {
     <section class="hero"><div class="hero-copy"><span class="hero-tag"><i></i> BUILT FOR YOUR NEXT BEST</span><h2>Show up.<br>Get stronger.</h2><p>Pick your exercise. Find your rhythm.<br>We'll keep count.</p><button class="button primary" data-action="${data.active ? "resume-view" : "choose"}">${data.active ? "Return to workout" : "Start a workout"} ${icon("arrow")}</button><span class="hero-footnote">${icon("lock")} No account. No cloud. All yours.</span></div>
       <div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="orbit orbit-three"></div><div class="art-label">FOCUS ON<br><b>THE NEXT REP.</b></div><div class="art-counter">01<span>/ ONE REP AT A TIME</span></div><span class="art-plus">+</span></div></section>
     ${stats()}
+    ${nextExercisePanel(data.sessions.findLast(s => s.completedAt && new Date(s.completedAt).toDateString() === new Date().toDateString()))}
     ${data.plan.length ? `<section class="panel plan-panel"><div class="section-heading"><h2>Your accepted plan</h2><span class="badge">YOUR CALL</span></div>${data.plan.map((i, n) => `<div class="plan-row"><span class="number">${String(n + 1).padStart(2, "0")}</span><div><strong>${escape(exercise(i.exerciseId)?.name)}</strong><p>${i.sets} sets · ${i.target} reps · ${i.load} kg · ${i.rest}s rest</p></div><button class="button small" data-action="plan-start" data-index="${n}">Set up ${icon("arrow")}</button></div>`).join("")}</section>` : ""}
     <div class="section-heading"><div><h2>Your exercise library</h2><p>A familiar starting point. Make it your own.</p></div><button class="text-button" data-page="exercises">View all ${icon("arrow")}</button></div>
     <div class="exercise-grid">${data.exercises.slice(0, 4).map(exerciseCard).join("") || empty("Your next chapter", "Add an exercise to start training.", '<button class="button" data-action="add-exercise">Add exercise</button>')}</div>
@@ -167,9 +171,11 @@ function coachPage() {
     <div class="coach-layout"><section class="panel coach-chat"><div class="section-heading"><h2>${icon("spark")} Your coach</h2><span class="badge">${coach.engine ? "ON-DEVICE" : coach.loading ? "LOADING" : "UNAVAILABLE"}</span></div>
     ${!coach.engine ? `<div class="model-notice"><h3>${navigator.gpu ? "Your coach loads automatically." : "AI coaching is unavailable."}</h3><p>${navigator.gpu ? "Qwen 2.5 0.5B: approximately 280 MB of cached weights, plus runtime and tokenizer. WebGPU and about 1 GB GPU memory are needed. Downloads come from the model provider and a public package CDN; workouts and prompts never leave this device. Tracking works while loading or if AI is unavailable." : "This browser has no WebGPU. All workout features remain available. No remote model is used."}</p><button class="button" data-action="enable-model" ${!navigator.gpu || coach.loading ? "disabled" : ""}>${coach.loading ? "Loading local coach" : "Retry local coach"} ${icon("download")}</button></div>` : ""}
     <p id="coach-status" class="coach-status" role="status">${escape(coachStatus)}</p>
-    <div class="messages">${data.conversation.length ? data.conversation.slice(-30).map(m => `<div class="message ${m.role}"><span>${m.role === "user" ? "YOU" : "GYM BRO COACH"}</span><p>${escape(m.content)}</p></div>`).join("") : `<div class="coach-welcome">${icon("spark")}<h3>Your goals. Your pace.</h3><p>Ask for a complete session, a load suggestion,<br>or a little perspective on your progress.</p></div>`}</div>
-    ${suggestions.map((s, i) => `<div class="suggestion"><strong>${s.type === "plan" ? "Proposed session" : `${s.type} suggestion`}</strong><p>${s.type === "plan" ? s.items.map(item => `${escape(exercise(item.exerciseId)?.name)}: ${item.sets} × ${item.target} at ${item.load} kg, ${item.rest}s rest`).join("<br>") : `${escape(exercise(s.exerciseId)?.name)}: ${s.value}${s.type === "load" ? " kg" : s.type === "rest" ? "s" : " reps"}. ${escape(s.reason)}`}</p><button class="button small" data-action="accept-suggestion" data-index="${i}">Accept suggestion</button></div>`).join("")}
-    <form id="coach-form" class="coach-input"><label class="sr-only" for="coach-message">Message your coach</label><input id="coach-message" name="message" placeholder="What are we working on?" required maxlength="2000"><button class="icon-button" type="button" data-action="dictate" aria-label="Dictate coach message">${icon("mic")}</button><button class="round-button" type="submit" aria-label="Send message">${icon("arrow")}</button></form></section>
+    <div class="coach-prompts" aria-label="Suggested coach questions">${["Plan my session", "Review my progress", "Review my last set", "What should I do next?"].map(message => `<button class="button secondary small" data-action="coach-prompt" data-message="${message}" ${coach.loading ? "disabled" : ""}>${message}</button>`).join("")}</div>
+    <div class="coach-content">${nextExercisePanel(data.sessions.findLast(s => s.completedAt && new Date(s.completedAt).toDateString() === new Date().toDateString()))}
+    <div class="messages">${data.conversation.length ? data.conversation.slice(-30).map(m => `<div class="message ${m.role}"><span>${m.role === "user" ? "YOU" : "GYM BRO COACH"}</span><p>${escape(m.content)}</p></div>`).join("") : `<div class="coach-welcome"><h3>${coach.engine ? "Ready to help you train." : "Your training, made practical."}</h3><p>Choose a question above. I can build an editable session, report your recorded progress, review your last set's load, or choose your next exercise. Finish an exercise to get a next-step recommendation automatically.</p></div>`}</div>
+    ${suggestions.map((s, i) => `<div class="suggestion"><strong>${s.type === "plan" ? "Proposed session" : s.type === "exercise" ? "Next exercise" : `${s.type} suggestion`}</strong><p>${s.type === "plan" ? s.items.map(item => `${escape(exercise(item.exerciseId)?.name)}: ${item.sets} × ${item.target} at ${item.load} kg, ${item.rest}s rest`).join("<br>") : s.type === "exercise" ? `${escape(exercise(s.exerciseId)?.name)} · ${suggestedSets(data, s.exerciseId)} sets × ${exercise(s.exerciseId)?.target} reps · ${exercise(s.exerciseId)?.load} kg. ${escape(s.reason)}` : `${escape(exercise(s.exerciseId)?.name)}: ${s.value}${s.type === "load" ? " kg" : s.type === "rest" ? "s" : " reps"}. ${escape(s.reason)}`}</p><button class="button small" data-action="accept-suggestion" data-index="${i}">${s.type === "exercise" ? "Set up exercise" : "Accept suggestion"}</button></div>`).join("")}
+    </div><form id="coach-form" class="coach-input"><label class="sr-only" for="coach-message">Message your coach</label><input id="coach-message" name="message" placeholder="What are we working on?" required maxlength="2000"><button class="icon-button" type="button" data-action="dictate" aria-label="Dictate coach message">${icon("mic")}</button><button class="round-button" type="submit" aria-label="Send message">${icon("arrow")}</button></form></section>
     <aside><section class="panel context-panel"><span class="eyebrow">A LITTLE CONTEXT</span><h3>Guidance grounded<br>in your work.</h3><p>${data.exercises.length} exercises in your library<br>${data.sessions.filter(s => s.completedAt).length} completed sessions</p><div class="context-divider"></div><p>Your coach sees recorded sets, loads, targets, and approximate rep cadence.</p><p>Suggestions never change a workout until you accept them.</p><span class="privacy-mark">${icon("lock")} Private by design</span></section><section class="coach-grounding"><h3>Not a medical professional.</h3><p>Stop if you feel pain or dizziness. Use your judgment and seek qualified guidance when needed.</p></section></aside></div>`;
 }
 function settingsPage() {
@@ -452,7 +458,7 @@ function finishWorkout() {
     s.difficulty = difficulty;
     s.completedAt = new Date().toISOString(); exercise(s.exerciseId).load = data.active.load;
     queueSetCoach(s.id, set.id);
-    data.active = null; save(); page = "history"; render(); showSession(s.id);
+    data.active = null; save(); page = "history"; render(); queueNextExercise(s.id); showSession(s.id);
   });
 }
 function discardWorkout(id) {
@@ -524,6 +530,41 @@ function updateAdvice() {
     if (saved) saved.innerHTML = historyCoach(set);
   }
 }
+function nextExercisePanel(s) {
+  if (!s) return "";
+  const next = s.nextExercise;
+  const e = exercise(next?.exerciseId);
+  return `<div data-next-exercise="${s.id}">${next ? `<section class="suggestion next-exercise"><h3>Next exercise</h3><p role="status">${escape(next.message)}</p>${e ? `<button class="button small" data-action="recommended-next" data-session="${s.id}" data-id="${e.id}">Set up ${escape(e.name)}</button>` : ""}<button class="button secondary small" data-action="choose-next-alternative" data-session="${s.id}">Choose another exercise</button>${next.response ? `<p>You ${next.response} this recommendation.</p>` : ""}</section>` : ""}</div>`;
+}
+async function queueNextExercise(sessionId) {
+  const key = `${sessionId}/next`;
+  const find = () => data.sessions.find(s => s.id === sessionId && s.completedAt);
+  if (!find() || coachJobs.has(key)) return;
+  coachJobs.add(key);
+  find().nextExercise = { status: "pending", message: "Choosing your next exercise on this device…" };
+  save();
+  try {
+    if (coach.loadingPromise) await coach.loadingPromise;
+    const result = await coach.nextExercise(structuredClone(data), sessionId);
+    if (!find()) return;
+    if (!result) throw new Error("Workout history changed. Request a new recommendation.");
+    find().nextExercise = { status: "ready", message: result.message, exerciseId: result.suggestions[0]?.exerciseId, response: find().nextExercise?.response };
+    if (!data.active) audio.cue("coach", result.message);
+  } catch (error) {
+    if (!find()) return;
+    const options = nextExerciseOptions(data), fallback = nextExerciseAdvice(data, options.candidates[0], options.planned, sessionId);
+    find().nextExercise = { status: "unavailable", exerciseId: fallback.suggestions[0]?.exerciseId, response: find().nextExercise?.response,
+      message: `Saved-data suggestion (local AI unavailable). ${fallback.message}` };
+    coachStatus = error.message || "The local coach could not choose an exercise.";
+  } finally {
+    coachJobs.delete(key);
+    if (find()) {
+      save();
+      document.querySelectorAll(`[data-next-exercise="${sessionId}"]`).forEach(el => { el.outerHTML = nextExercisePanel(find()); });
+    }
+    if (pendingCoachMessage && !coach.busy) { const message = pendingCoachMessage; pendingCoachMessage = null; sendCoach(message); }
+  }
+}
 function historyCoach(set) {
   return !set.coach ? "" : `<p><strong>Coach:</strong> ${escape(set.coach.message)}</p>${set.coach.suggestions.map(s =>
     `<p>${escape(s.type)}: ${s.value} · ${escape(s.state)}${s.userResponse ? ` · You: ${escape(s.userResponse)}` : ""}</p>${s.state === "pending" ? `<div class="advice-actions"><button class="button small" data-action="set-decision" data-id="${s.id}" data-decision="accepted">Accept</button><button class="button secondary small" data-action="set-decision" data-id="${s.id}" data-decision="denied">Decline</button></div>` : ""}`).join("")}`;
@@ -582,6 +623,7 @@ function showSession(id) {
   dialog.querySelectorAll(".set-history").forEach((el, index) => el.insertAdjacentHTML("beforeend", `<div data-saved-advice="${s.sets[index].id}">${historyCoach(s.sets[index])}</div>`));
   if (s.difficulty !== undefined) dialog.querySelector(".session-dialog").insertAdjacentHTML("afterbegin", `<p><strong>Difficulty: ${s.difficulty}/10</strong></p>`);
   dialog.querySelector(".session-dialog").insertAdjacentHTML("beforeend", `<button type="button" class="text-button danger-text" data-action="discard-workout" data-id="${s.id}">Discard workout</button>`);
+  dialog.querySelector(".session-dialog").insertAdjacentHTML("beforeend", nextExercisePanel(s));
 }
 function editSet(sessionId, setId) {
   const s = data.sessions.find(s => s.id === sessionId), set = s?.sets.find(x => x.id === setId);
@@ -631,18 +673,27 @@ async function sendCoach(message) {
   const snapshot = structuredClone(data);
   data.conversation.push({ role: "user", content: message.trim(), date: new Date().toISOString() });
   save(); coachStatus = "Thinking on your device… Workout tracking continues.";
+  const reply = document.querySelector("#live-coach-reply");
+  if (reply) reply.textContent = coachStatus;
   if (page === "coach") render();
   try {
     const result = await coach.ask(message.trim(), snapshot);
-    if (!result) { coachStatus = "Workout context changed. Stale response discarded; ask again for up-to-date advice."; }
+    if (!result) {
+      coachStatus = "Workout context changed. Stale response discarded; ask again for up-to-date advice.";
+      if (reply?.isConnected) reply.textContent = coachStatus; else if (page !== "coach") notify(coachStatus);
+    }
     else {
       data.conversation.push({ role: "assistant", content: result.message, date: new Date().toISOString() });
-      suggestions = result.suggestions; save(); coachStatus = "";
+      suggestions = result.suggestions; save(); coachStatus = "Ready for your next question.";
       if (data.active?.phase !== "paused") audio.cue("coach", result.message);
-      if (page !== "coach") notify(result.message);
+      if (reply?.isConnected) reply.textContent = result.message;
+      else if (page !== "coach") notify(result.message);
     }
-  } catch (error) { coachStatus = error.message; notify(error.message); }
-  if (page === "coach") render();
+  } catch (error) {
+    coachStatus = error.message || "The local coach could not answer. Try a suggested question.";
+    if (reply?.isConnected) reply.textContent = coachStatus; else notify(coachStatus);
+  }
+  if (page === "coach") { render(); const messages = document.querySelector(".coach-content"); messages.scrollTop = messages.scrollHeight; }
   if (pendingCoachMessage) { const queued = pendingCoachMessage; pendingCoachMessage = null; sendCoach(queued); }
 }
 async function enableModel() {
@@ -652,13 +703,17 @@ async function enableModel() {
       const loading = coach.enable(progress => { coachStatus = progress.text; const el = document.querySelector("#coach-status"); if (el) el.textContent = coachStatus; });
       if (page === "coach") render();
       await loading;
-      coachStatus = `Local coach is ready. ${coach.diagnostics || "Inference runs on this device."} · ${coach.model}`;
+      coachStatus = "Ready. Choose an action or ask a question below.";
     } catch (error) { coachStatus = error.message; }
     if (page === "coach") render();
 }
 function acceptSuggestion(index) {
   const s = suggestions[index]; if (!s) return;
-  if (s.type === "plan") {
+  if (s.type === "exercise") {
+    if (data.active) return notify("Finish your current exercise before setting up the next one.");
+    data.conversation.push({ role: "user", content: `Accepted next exercise: ${exercise(s.exerciseId).name}.`, date: new Date().toISOString() });
+    suggestions.splice(index, 1); save(); setup(s.exerciseId, data.plan.findIndex(i => i.exerciseId === s.exerciseId));
+  } else if (s.type === "plan") {
     confirmAction("Accept this session plan?", "This saves the proposed exercise order, sets, targets, loads, and rest. It will not start a workout or change an active set. You can edit each setup before starting.", "Accept plan", () => { data.plan = structuredClone(s.items); suggestions.splice(index, 1); save(); page = "home"; render(); });
   } else {
     const e = exercise(s.exerciseId);
@@ -693,6 +748,19 @@ document.addEventListener("click", async event => {
     case "add-exercise": editExercise(); break;
     case "edit-exercise": editExercise(id); break;
     case "setup": setup(id); break;
+    case "coach-prompt": await sendCoach(button.dataset.message); break;
+    case "recommended-next": {
+      if (data.active) return notify("Finish your current exercise before setting up the next one.");
+      const source = data.sessions.find(s => s.id === button.dataset.session);
+      if (!source || source.nextExercise?.exerciseId !== id || !exercise(id)) return;
+      source.nextExercise.response = "accepted"; save();
+      setup(id, data.plan.findIndex(i => i.exerciseId === id)); break;
+    }
+    case "choose-next-alternative": {
+      const source = data.sessions.find(s => s.id === button.dataset.session);
+      if (source?.nextExercise) { source.nextExercise.response = "declined"; save(); }
+      chooseExercise(); break;
+    }
     case "plan-start": setup(data.plan[Number(button.dataset.index)].exerciseId, Number(button.dataset.index)); break;
     case "delete-exercise": {
       const e = exercise(id), count = data.sessions.filter(s => s.exerciseId === id).length;
@@ -755,8 +823,8 @@ document.addEventListener("click", async event => {
     }); break;
     case "accept-suggestion": acceptSuggestion(Number(button.dataset.index)); break;
     case "dictate": dictate(); break;
-    case "live-coach": openDialog("In your corner", `<p>${coach.engine ? "Ask a question. Rep tracking continues while your coach thinks." : "AI coaching is not enabled. You can write a message locally and enable the optional model from Coach."}</p><form id="live-coach-form"><label class="field">Message<textarea id="live-coach-message" name="message" required maxlength="2000"></textarea></label><div class="dialog-actions"><button class="icon-button" type="button" data-action="dictate" aria-label="Dictate message">${icon("mic")}</button><button class="button" type="submit">${coach.engine ? "Ask coach" : "Save message locally"}</button></div></form>`, form => {
-      const message = String(form.get("message")); dialog.close();
+    case "live-coach": openDialog("In your corner", `<p>${coach.engine ? "Ask a question. Rep tracking continues while your coach thinks." : "AI coaching is not enabled. You can write a message locally and enable the optional model from Coach."}</p><div id="live-coach-reply" role="status"></div><form id="live-coach-form"><label class="field">Message<textarea id="live-coach-message" name="message" required maxlength="2000"></textarea></label><div class="dialog-actions"><button class="icon-button" type="button" data-action="dictate" aria-label="Dictate message">${icon("mic")}</button><button class="button" type="submit">${coach.engine ? "Ask coach" : "Save message locally"}</button></div></form>`, form => {
+      const message = String(form.get("message"));
       if (coach.engine) sendCoach(message);
       else { data.conversation.push({ role: "user", content: message, date: new Date().toISOString() }); save(); notify("Message saved locally. No inference or upload occurred."); }
     }); break;
@@ -826,6 +894,7 @@ if (!storageError) save(false);
 render();
 if (data.settings.coachAutoLoad && navigator.gpu && !damaged) enableModel();
 else if (!navigator.gpu) coachStatus = "WebGPU is not exposed by this browser. Update iOS/Safari and reopen the HTTPS app. Tracking and manual controls still work.";
+for (const s of data.sessions) if (s.completedAt && s.nextExercise?.status === "pending" && !damaged) queueNextExercise(s.id);
 if ("serviceWorker" in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !data.active) location.reload(); });

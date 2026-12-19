@@ -18,7 +18,20 @@ ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8765"
 KEY = "gym-bro-v1"
 PHONE_VIEWPORTS = [(402, 681, 0, 0, 0), (402, 874, 62, 34, 0), (756, 352, 0, 0, 0), (874, 402, 0, 21, 62)]
-SENSOR_INIT = """
+SILENT_AUDIO_INIT = """
+if(window.speechSynthesis)Object.defineProperty(speechSynthesis,'speak',{value:()=>{},configurable:true});
+for(const name of ['AudioContext','webkitAudioContext']){
+  const Native=window[name];
+  if(Native)window[name]=class extends Native{
+    constructor(...args){
+      super(...args);
+      const output=this.createGain();output.gain.value=0;output.connect(this.destination);
+      Object.defineProperty(this,'destination',{value:output});
+    }
+  };
+}
+"""
+SENSOR_INIT = SILENT_AUDIO_INIT + """
 Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});
 window.DeviceMotionEvent = class {
   static requestPermission() { window.permissionRequests = (window.permissionRequests || 0) + 1; return Promise.resolve(window.motionPermission || 'granted'); }
@@ -57,7 +70,8 @@ class BrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
-        cls.browser = getattr(cls.playwright, cls.browser_name).launch(headless=True)
+        cls.browser = getattr(cls.playwright, cls.browser_name).launch(headless=True,
+            args=["--mute-audio"] if cls.browser_name == "chromium" else [])
 
     @classmethod
     def tearDownClass(cls):
@@ -1163,6 +1177,156 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["noise"], 0)
         self.assertEqual(result["rejected"], 3)
         self.assertEqual(result["migrated"], 1.25)
+
+    def test_coach_actions_answers_and_silent_mobile_layout(self):
+        self.mock_coach()
+        self.navigate("Coach")
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.infer=async function(messages,schema){
+            if(schema.properties.exerciseIndex)return {exerciseIndex:schema.properties.exerciseIndex.enum[0]};
+            return Object.fromEntries(Object.entries(schema.properties).map(([key,p])=>[key,key==='extras'?[]:p.enum[0]]));
+          };
+        }""")
+        expect(self.page.locator(".coach-welcome")).to_contain_text("Ready to help")
+        for name, answer in [("Plan my session", "Proposed session"), ("Review my progress", "No completed sets"),
+                             ("Review my last set", "Record a completed set"), ("What should I do next?", "Next:")]:
+            self.page.get_by_role("button", name=name, exact=True).click()
+            expect(self.page.locator(".messages")).to_contain_text(answer)
+        self.assertIsNone(self.state()["active"])
+        self.page.get_by_role("textbox", name="Message your coach").fill("What can I ask?")
+        self.page.get_by_role("button", name="Send message").click()
+        expect(self.page.locator(".messages")).to_contain_text("Recommendations never start")
+        self.assertTrue(all(m["content"].strip() for m in self.state()["conversation"]))
+        expect(self.page.locator("#toast")).not_to_be_visible()
+        for width, height, top, bottom, side in PHONE_VIEWPORTS:
+            self.phone_viewport(width, height, top, bottom, side)
+            nav = self.page.locator(".mobile-nav").bounding_box()
+            for control in [self.page.get_by_role("textbox", name="Message your coach"),
+                            self.page.get_by_role("button", name="Send message")]:
+                box = control.bounding_box()
+                self.assertGreaterEqual(box["y"], top)
+                self.assertLessEqual(box["y"] + box["height"], nav["y"])
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side)
+                self.assertGreaterEqual(box["height"], 44)
+        silent = self.page.evaluate("""async()=>{
+          const context=new AudioContext();const gain=context.destination.gain.value;
+          await context.close();return gain;
+        }""")
+        self.assertEqual(silent, 0)
+
+    def test_next_exercise_after_finish_plan_accept_and_alternative(self):
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async(message,d)=>({message:'Your proposed session.',suggestions:[{type:'plan',
+            items:['Seated Row','Lat Pulldown'].map(name=>({exerciseId:d.exercises.find(e=>e.name===name).id,
+              sets:4,target:8,load:40.8,rest:90}))}]});
+          LocalCoach.prototype.infer=async(messages,schema)=>({exerciseIndex:schema.properties.exerciseIndex.enum[0]});
+        }""")
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="Plan my session", exact=True).click()
+        self.page.get_by_role("button", name="Accept suggestion").click()
+        self.page.get_by_role("button", name="Accept plan", exact=True).click()
+        self.start(manual=True)
+        self.page.get_by_role("button", name="UP", exact=True).click()
+        self.page.get_by_role("button", name="DOWN", exact=True).click()
+        self.finish()
+        expect(self.page.locator("dialog .next-exercise")).to_contain_text("Next in your accepted plan")
+        self.assertEqual(self.state()["sessions"][0]["nextExercise"]["status"], "ready")
+        self.assertIsNone(self.state()["active"])
+        self.page.get_by_role("button", name="Set up Lat Pulldown", exact=True).click()
+        expect(self.page.get_by_label("Starting load (kg)", exact=True)).to_have_value("40.8")
+        expect(self.page.get_by_label("Target reps", exact=True)).to_have_value("8")
+        self.assertEqual(self.state()["sessions"][0]["nextExercise"]["response"], "accepted")
+        self.assertIsNone(self.state()["active"])
+        self.page.get_by_role("button", name="Close dialog").click()
+        self.page.reload()
+        self.navigate("History")
+        self.page.locator('[data-action="session"]').first.click()
+        expect(self.page.locator("dialog .next-exercise")).to_contain_text("You accepted")
+        self.page.get_by_role("button", name="Choose another exercise").click()
+        self.assertEqual(self.state()["sessions"][0]["nextExercise"]["response"], "declined")
+        self.assertIsNone(self.state()["active"])
+
+    def test_next_exercise_filters_and_saved_data_fallback(self):
+        result = self.page.evaluate("""async()=>{
+          const {LocalCoach,nextExerciseOptions}=await import('./coach.js'),{defaults,uid,validate}=await import('./store.js');
+          const d=defaults();d.exercises=d.exercises.filter(e=>['Chest Press','Lat Pulldown','Leg Press'].includes(e.name));
+          const [chest,lat,leg]=d.exercises;
+          const make=(e,when)=>({id:uid(),exerciseId:e.id,date:when,completedAt:when,sets:[],difficulty:9});
+          const today=new Date().toISOString(),yesterday=new Date(Date.now()-86400000).toISOString();
+          d.sessions=[make(chest,today),make(lat,yesterday)];
+          d.plan=[chest,lat,leg].map(e=>({exerciseId:e.id,sets:3,target:8,load:20,rest:90}));
+          const c=new LocalCoach();let calls=0;
+          c.infer=async(messages,schema)=>{calls++;return {exerciseIndex:schema.properties.exerciseIndex.enum[0]}};
+          const next=await c.nextExercise(d,d.sessions[0].id);
+          d.sessions[0].nextExercise={status:'ready',message:next.message,exerciseId:lat.id,response:'declined'};
+          const afterDecline=nextExerciseOptions(d).candidates.map(i=>d.exercises[i].id);
+          d.sessions.push(make(lat,today),make(leg,today));
+          const finished=await c.nextExercise(d,d.sessions[0].id);
+          let rejected=false;
+          d.sessions[0].nextExercise.response='maybe';
+          try{validate(d)}catch{rejected=true}
+          return {next,afterDecline,finished,calls,rejected,lat:lat.id,leg:leg.id};
+        }""")
+        self.assertEqual(result["next"]["suggestions"][0]["exerciseId"], result["lat"])
+        self.assertIn("3 sets × 8 reps, 20 kg", result["next"]["message"])
+        self.assertIn("9/10", result["next"]["message"])
+        self.assertEqual(result["afterDecline"], [result["leg"]])
+        self.assertEqual(result["finished"]["suggestions"], [])
+        self.assertEqual(result["calls"], 1)
+        self.assertTrue(result["rejected"])
+        self.start(manual=True)
+        self.finish()
+        expect(self.page.locator("dialog .next-exercise")).to_contain_text("Saved-data suggestion")
+        self.assertEqual(self.state()["sessions"][0]["nextExercise"]["status"], "unavailable")
+        self.assertTrue(self.state()["sessions"][0]["nextExercise"]["exerciseId"])
+
+    def test_live_coach_reply_and_empty_response_retry(self):
+        retry = self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js'),{defaults}=await import('./store.js');
+          const c=new LocalCoach();let calls=0;
+          c.engine={chat:{completions:{create:async()=>({choices:[{finish_reason:'stop',
+            message:{content:JSON.stringify(++calls===1?{message:''}:{intent:'help'})}}]})}}};
+          const answer=await c.ask('What can we work on?',defaults());
+          return {answer,calls};
+        }""")
+        self.assertEqual(retry["calls"], 2)
+        self.assertTrue(retry["answer"]["message"].strip())
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async()=>({message:'Assistance makes this exercise easier.',suggestions:[]});
+        }""")
+        self.navigate("Overview")
+        self.start()
+        self.page.get_by_role("button", name="Ask coach", exact=False).click()
+        self.page.get_by_label("Message", exact=True).fill("Explain assistance")
+        self.page.locator("dialog").get_by_role("button", name="Ask coach", exact=True).click()
+        expect(self.page.locator("#live-coach-reply")).to_have_text("Assistance makes this exercise easier.")
+        expect(self.page.locator("dialog")).to_be_visible()
+        self.page.evaluate("cycle(1200)")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');LocalCoach.prototype.ask=async()=>null;
+        }""")
+        self.page.get_by_label("Message", exact=True).fill("Review my last set")
+        self.page.locator("dialog").get_by_role("button", name="Ask coach", exact=True).click()
+        expect(self.page.locator("#live-coach-reply")).to_contain_text("Workout context changed")
+        self.page.get_by_role("button", name="Close dialog").click()
+        self.finish()
+        self.page.get_by_role("button", name="Close dialog").click()
+        self.navigate("Coach")
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async()=>{throw new Error('')};
+        }""")
+        self.page.get_by_role("textbox", name="Message your coach").fill("Explain assistance")
+        self.page.get_by_role("button", name="Send message").click()
+        expect(self.page.locator("#toast")).to_contain_text("Try a suggested question")
+        expect(self.page.locator("#toast")).to_be_visible()
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

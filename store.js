@@ -60,6 +60,12 @@ export function validate(data) {
     assert(s.completedAt === null || (text(s.completedAt, 100) && Number.isFinite(Date.parse(s.completedAt))), "Invalid completion date.");
     assert(s.targetSets === undefined || (Number.isInteger(s.targetSets) && bounds(s.targetSets, 1, 20)), "Invalid session target.");
     assert(s.difficulty === undefined || (Number.isInteger(s.difficulty) && bounds(s.difficulty, 1, 10)), "Invalid workout difficulty.");
+    if (s.nextExercise !== undefined) {
+      const next = s.nextExercise;
+      assert(next && ["pending", "ready", "unavailable"].includes(next.status) && text(next.message, 3000) && next.message.trim(), "Invalid next exercise recommendation.");
+      assert(next.exerciseId === undefined || safeId(next.exerciseId), "Invalid recommended exercise.");
+      assert(next.response === undefined || ["accepted", "declined"].includes(next.response), "Invalid next exercise response.");
+    }
     for (const set of s.sets) {
       assert(safeId(set.id) && !allSetIds.has(set.id), "Duplicate or invalid set.");
       allSetIds.add(set.id);

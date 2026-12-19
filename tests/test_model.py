@@ -11,6 +11,7 @@ import unittest
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
+from test_app import SILENT_AUDIO_INIT
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8767"
@@ -44,8 +45,9 @@ class RealModelTests(unittest.TestCase):
         phone = {k: v for k, v in cls.playwright.devices["iPhone 17 Pro"].items() if k != "default_browser_type"}
         cls.context = cls.playwright.chromium.launch_persistent_context(
             str(ROOT / ".tools/model-browser-profile"),
-            headless=True, args=["--enable-unsafe-webgpu", "--use-angle=metal"], **phone,
+            headless=True, args=["--enable-unsafe-webgpu", "--use-angle=metal", "--mute-audio"], **phone,
         )
+        cls.context.add_init_script(SILENT_AUDIO_INIT)
         cls.page = cls.context.new_page()
         cls.requests = []
         cls.page.on("request", lambda request: cls.requests.append((request.method, request.url)))
@@ -203,6 +205,40 @@ class RealModelTests(unittest.TestCase):
             self.assertIn(scenario["output"]["action"], ["hold", "decrease"])
             self.assertGreater(scenario["ticks"], 0)
 
+    def test_next_exercise_respects_completed_work_and_accepted_plan(self):
+        result = self.page.evaluate("""async()=>{
+          const f=await fakeHistory('success');
+          f.session.completedAt=new Date().toISOString();
+          const lat=f.data.exercises.find(e=>e.name==='Lat Pulldown');
+          f.data.plan=[f.e,lat].map(e=>({exerciseId:e.id,sets:4,target:8,load:e.load,rest:90}));
+          const next=await realCoach.nextExercise(f.data,f.session.id);
+          return {next,expected:lat.id};
+        }""")
+        print("Real next exercise:", result, flush=True)
+        self.assertEqual(result["next"]["suggestions"][0]["exerciseId"], result["expected"])
+        self.assertIn("4 sets × 8 reps", result["next"]["message"])
+        self.assertIn("accepted plan", result["next"]["message"])
+
+    def test_practical_questions_return_nonempty_grounded_answers(self):
+        result = self.page.evaluate("""async()=>{
+          const f=await fakeHistory('success');
+          const progress=await realCoach.ask('Review my progress',f.data);
+          const load=await realCoach.ask('Review my last set',f.data);
+          const explanation=await realCoach.ask('Explain assisted exercises in one sentence.',f.data);
+          const classified=await realCoach.ask('Summarize my recorded results.',f.data);
+          const nextSet=await realCoach.ask('What weight should I use for my next set?',f.data);
+          return {progress,load,explanation,classified,nextSet};
+        }""")
+        print("Real practical answers:", result, flush=True)
+        self.assertIn("9 sets", result["progress"]["message"])
+        self.assertIn("108 reps", result["progress"]["message"])
+        self.assertTrue(result["load"]["suggestions"])
+        self.assertIn("assist", result["explanation"]["message"].lower())
+        self.assertIn("More assistance makes the exercise easier", result["explanation"]["message"])
+        self.assertIn("108 reps", result["classified"]["message"])
+        self.assertEqual(result["nextSet"]["suggestions"][0]["type"], "load")
+        self.assertTrue(all(answer["message"].strip() for answer in result.values()))
+
     def test_zz_application_automatically_loads_and_reuses_offline(self):
         self.page.evaluate("async()=>{await realCoach.engine.unload();realCoach.worker.terminate();realCoach.engine=null;}")
         self.page.close()
@@ -226,6 +262,9 @@ class RealModelTests(unittest.TestCase):
             page.get_by_role("button", name="Finish workout", exact=True).click()
             page.get_by_label("How difficult was it?").select_option("5")
             page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
+            page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).sessions[0].nextExercise?.status === 'ready'",
+                                   timeout=120000)
+            expect(page.locator("dialog .next-exercise")).to_contain_text("Next:")
             page.get_by_role("button", name="Close dialog").click()
             self.context.set_offline(True)
             page.reload()

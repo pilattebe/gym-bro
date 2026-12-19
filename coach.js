@@ -21,15 +21,15 @@ Use one machine increment at most for load changes. Increasing assistance makes 
 Consider every exercise and the lifetime history summary. Respect previous declined suggestions. Never modify data or invoke tools.`;
 
 const object = properties => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
-const number = (minimum, maximum, integer = false) => ({ type: integer ? "integer" : "number", minimum, maximum });
-const string = (maxLength = 300) => ({ type: "string", maxLength });
 const rounded = value => Math.round(value * 100) / 100;
 
 export function checkSuggestions(value, exercises) {
-  if (!value || typeof value.message !== "string" || value.message.length > 3000 || !Array.isArray(value.suggestions) || value.suggestions.length > 20) throw new Error("Invalid coach response.");
+  if (!value || typeof value.message !== "string" || !value.message.trim() || value.message.length > 3000 || !Array.isArray(value.suggestions) || value.suggestions.length > 20) throw new Error("The coach returned an empty or invalid answer. Try one of the suggested questions.");
   const known = id => exercises.some(e => e.id === id);
   for (const s of value.suggestions) {
-    if (s.type === "plan") {
+    if (s.type === "exercise") {
+      if (!known(s.exerciseId) || typeof s.reason !== "string" || !s.reason.trim() || s.reason.length > 1000) throw new Error("Unknown next exercise rejected.");
+    } else if (s.type === "plan") {
       if (!Array.isArray(s.items) || !s.items.length || s.items.length > 20 || !s.items.every(i => known(i.exerciseId)
         && Number.isInteger(i.sets) && bounds(i.sets, 1, 20) && Number.isInteger(i.target) && bounds(i.target, 1, 100)
         && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800))) throw new Error("Out-of-range plan rejected.");
@@ -46,6 +46,7 @@ export function context(data) {
     active: data.active ? { exerciseId: data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId,
       phase: data.active.phase, setNumber: data.active.setIndex + 1, targetSets: data.active.plannedSets } : null,
     history: data.sessions.map(s => ({ exerciseId: s.exerciseId, date: s.date, targetSets: s.targetSets, difficulty: s.difficulty, completed: !!s.completedAt,
+      nextExercise: s.nextExercise,
       sets: s.sets.map(set => ({ target: set.target, load: set.load, duration: set.duration, rest: set.rest, finished: set.finished,
         reps: set.reps.map((r, i) => ({ number: i + 1, timestamp: r.at, duration: r.duration, source: r.source })),
         coaching: set.coach || null }))
@@ -94,8 +95,42 @@ export function promptContext(data) {
     }),
     knownLoads: data.exercises.map((e, i) => [i, [...new Set(data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets.map(set => set.load)))]]),
     recentWork: data.sessions.slice(-3).map(s => ({ exerciseIndex: data.exercises.findIndex(e => e.id === s.exerciseId), date: s.date,
-      targetSets: s.targetSets || 5, difficulty: s.difficulty, sets: s.sets.map(set => [set.load, set.reps.length, set.target, Math.round(set.duration), set.finished]) }))
+      targetSets: s.targetSets || 5, difficulty: s.difficulty, nextExercise: s.nextExercise,
+      sets: s.sets.map(set => [set.load, set.reps.length, set.target, Math.round(set.duration), set.finished]) }))
   };
+}
+export function nextExerciseOptions(data) {
+  const today = new Date().toDateString();
+  const completed = new Set(data.sessions.filter(s => s.completedAt && new Date(s.completedAt).toDateString() === today).map(s => s.exerciseId));
+  const activeId = data.sessions.find(s => s.id === data.active?.sessionId)?.exerciseId;
+  const latest = data.sessions.findLast(s => s.completedAt && new Date(s.completedAt).toDateString() === today);
+  const declinedId = latest?.nextExercise?.response === "declined" ? latest.nextExercise.exerciseId : null;
+  const available = data.exercises.filter(e => !completed.has(e.id) && e.id !== activeId && e.id !== declinedId);
+  const planned = data.plan.find(item => available.some(e => e.id === item.exerciseId));
+  if (planned) return { candidates: [data.exercises.findIndex(e => e.id === planned.exerciseId)], planned: true };
+  if (data.plan.length) return { candidates: [], planned: true };
+  const trained = new Set(data.exercises.filter(e => completed.has(e.id) || e.id === activeId).map(e => e.group));
+  const primary = ["Chest & Shoulders", "Back", "Legs & Glutes"];
+  const compound = ["Chest Press", "Shoulder Press", "Lat Pulldown", "Seated Row", "Leg Press", "Hip Thrust"];
+  const rank = e => (trained.has(e.group) ? 4 : 0) + (primary.includes(e.group) ? 0 : 2) + (compound.includes(e.name) ? 0 : 1);
+  const ordered = [...available].sort((a, b) => rank(a) - rank(b));
+  const groups = new Map();
+  const candidates = ordered.filter(e => {
+    const count = groups.get(e.group) || 0;
+    groups.set(e.group, count + 1); return count < 2;
+  }).slice(0, 5).map(e => data.exercises.indexOf(e));
+  return { candidates, planned: false };
+}
+export function nextExerciseAdvice(data, index, planned, sessionId) {
+  const e = data.exercises[index], source = data.sessions.find(s => s.id === sessionId);
+  if (!e) return { message: `${planned ? "No eligible next exercise remains in your accepted plan." : "No uncompleted exercises remain in today's library."} You can finish for today or choose an exercise yourself.`, suggestions: [] };
+  const item = planned ? data.plan.find(i => i.exerciseId === e.id) : null;
+  const reason = planned ? "Next in your accepted plan." : `Not yet completed today. Adds ${e.group.toLowerCase()} work without repeating an exercise.`;
+  const caution = source?.difficulty >= 8 ? ` Your last exercise felt ${source.difficulty}/10; take extra rest and stop if you feel pain or dizziness.` : "";
+  return checkSuggestions({
+    message: `Next: ${e.name}. ${item?.sets ?? suggestedSets(data, e.id)} sets × ${item?.target ?? e.target} reps, ${item?.load ?? e.load} kg${e.assisted ? " assistance" : ""}, ${item?.rest ?? e.rest}s rest. ${reason}${caution}`,
+    suggestions: [{ type: "exercise", exerciseId: e.id, reason }]
+  }, data.exercises);
 }
 function setPolicy(data, sessionId, setId) {
   const session = data.sessions.find(s => s.id === sessionId), set = session?.sets.find(s => s.id === setId);
@@ -190,7 +225,9 @@ export class LocalCoach {
           if (revision !== this.revision) return null;
           try {
             if (answer.choices[0].finish_reason === "length") throw new Error("Response was truncated.");
-            return JSON.parse(answer.choices[0].message.content);
+            const result = JSON.parse(answer.choices[0].message.content);
+            if (typeof result.message === "string" && !result.message.trim()) throw new Error("The coach returned an empty answer.");
+            return result;
           } catch (error) { if (attempt === 1) throw error; }
         }
       } finally { this.busy = false; }
@@ -226,7 +263,35 @@ Recent sets at this load: ${p.recent.map(s => `${s.reps.length}/${s.target}`).jo
     }, data.exercises);
   }
   async ask(message, data, kind = null) {
-    const plan = kind === "plan" || /\b(plan|session|routine|workout)\b/i.test(message);
+    if (/\b(what can i ask|what can you do)\b|^(?:help|hi|hello|hey)[.!? ]*$/i.test(message)) return {
+      message: 'Try “Plan my session”, “Review my progress”, “Review my last set”, or “What should I do next?”. I use your saved exercises, loads, completed sets and feedback. Recommendations never start an exercise or change a load without your approval.', suggestions: []
+    };
+    if (/(?:explain|what|how).*assist|assist.*(?:mean|work|easier|harder)/i.test(message)) return {
+      message: "On Assisted Dip and Assisted Pull-Up, the displayed kilograms are assistance, not resistance. More assistance makes the exercise easier; less assistance makes it harder. Use the machine's labelled increment and ask “Review my last set” for a change grounded in your recorded reps.", suggestions: []
+    };
+    if (/\b(next exercise|next machine|what.*(?:do|train).*next|what.*next|after this exercise)\b/i.test(message)
+      && !/\b(next set|last set|weight|load)\b/i.test(message)) return this.nextExercise(data);
+    if (/\b(progress|how am i doing|review my workout|(?:summari[sz]e|review).*(?:record|results|history))\b/i.test(message)) {
+      const completed = data.sessions.filter(s => s.completedAt);
+      const sets = completed.flatMap(s => s.sets).filter(s => s.finished);
+      if (!sets.length) return { message: "No completed sets yet. Start an exercise and save it first; then I can compare recorded loads, reps and target consistency.", suggestions: [] };
+      const latest = completed.at(-1), e = data.exercises.find(e => e.id === latest.exerciseId);
+      const met = sets.filter(s => s.reps.length >= s.target).length;
+      const previous = completed.slice(0, -1).findLast(s => s.exerciseId === latest.exerciseId && s.sets.length);
+      const last = latest.sets.at(-1), before = previous?.sets.at(-1);
+      const comparison = last && before ? ` Last set compared with the previous ${e?.name || "exercise"}: ${last.reps.length} vs ${before.reps.length} reps, ${last.load} vs ${before.load} kg${e?.assisted ? " assistance (less is harder)" : ""}.` : " Save another completed session of this exercise to establish a comparison.";
+      return { message: `${completed.length} completed exercises, ${sets.length} sets, ${sets.reduce((n, s) => n + s.reps.length, 0)} reps. Target reached in ${met}/${sets.length} sets (${Math.round(met / sets.length * 100)}%). Latest: ${e?.name || "saved exercise"}, last ${Math.min(5, latest.sets.length)} sets: ${latest.sets.slice(-5).map(s => `${s.reps.length}/${s.target} reps at ${s.load} kg`).join("; ")}.${latest.difficulty ? ` Difficulty: ${latest.difficulty}/10.` : ""}${comparison} Recorded results are not a measurement of strength or movement quality.`, suggestions: [] };
+    }
+    if (/\b(last set|load|weight)\b/i.test(message) && !/\b(plan|routine)\b/i.test(message)) {
+      const activeId = data.sessions.find(s => s.id === data.active?.sessionId)?.exerciseId;
+      const named = data.exercises.find(e => message.toLowerCase().includes(e.name.toLowerCase())) || data.exercises.find(e => e.id === activeId);
+      const sessions = data.sessions.filter(s => !named || s.exerciseId === named.id);
+      const source = [...sessions].reverse().find(s => s.sets.some(set => set.finished));
+      const set = source?.sets.findLast(set => set.finished);
+      if (!set) return { message: "Record a completed set for this exercise first. I need its actual reps and load before suggesting a weight change.", suggestions: [] };
+      return this.afterSet(data, source.id, set.id);
+    }
+    const plan = kind === "plan" || /\b(plan|routine)\b|(?:build|make|create|suggest|design|prepare).*(?:session|workout)/i.test(message);
     const indices = data.exercises.map((e, i) => i);
     if (!indices.length) throw new Error("Add an exercise before requesting a plan.");
     const index = { type: "integer", enum: indices };
@@ -252,18 +317,20 @@ Recent sets at this load: ${p.recent.map(s => `${s.reps.length}/${s.target}`).jo
       ...Object.fromEntries(slots.map(s => [s.key, { type: "integer", enum: s.indices }])),
       extras: { type: "array", maxItems: extras.length ? 2 : 0, items: { type: "integer", enum: extras.length ? extras : indices } }
     }) : object({ items: { type: "array", minItems: 1, maxItems: 5, items: object({ exerciseIndex: index }) } })
-      : object({ message: string(1000), suggestions: { type: "array", maxItems: 3,
-        items: { anyOf: ["load", "target", "rest", "sets"].map(type => object({
-          type: { const: type }, exerciseIndex: index, value: number(["target", "sets"].includes(type) ? 1 : 0,
-            type === "load" ? 1000 : type === "rest" ? 1800 : type === "sets" ? 20 : 100, ["target", "sets"].includes(type)), reason: string()
-        })) } } });
+      : object({ intent: { type: "string", enum: ["help", "assistance", "progress", "last_set", "next", "plan", "unsupported"] } });
     const result = await this.infer([
-      { role: "system", content: `${RULES}\n${plan ? "Choose 3-5 nonredundant exercise indices. For a full-body session include chest/shoulders, back and legs. Respect requested focus/exercises. Saved numeric preferences are applied by the app, not invented by you." : ""}\nSchema: ${JSON.stringify(schema)}.` },
-      { role: "user", content: JSON.stringify(promptContext(data)) },
-      ...data.conversation.slice(-2).map(m => ({ role: m.role, content: m.content })),
+      { role: "system", content: `${RULES}\n${plan ? "Choose 3-5 nonredundant exercise indices. For a full-body session include chest/shoulders, back and legs. Respect requested focus/exercises. Saved numeric preferences are applied by the app, not invented by you." : "Classify the question into a supported action: help, assistance explanation, recorded progress, last_set load review, next exercise, or session plan. Use unsupported for general fitness advice, diagnoses or requests outside these actions. Never invent an answer."}\nSchema: ${JSON.stringify(schema)}.` },
+      ...(plan ? [{ role: "user", content: JSON.stringify(promptContext(data)) }] : []),
+      ...(plan ? data.conversation.slice(-2).map(m => ({ role: m.role, content: m.content })) : []),
       { role: "user", content: message }
-    ], schema);
+    ], schema, plan ? 768 : 80);
     if (!result) return null;
+    if (!plan) {
+      const actions = { help: "What can I ask?", assistance: "Explain assistance", progress: "Review my progress",
+        last_set: "Review my last set", next: "What should I do next?", plan: "Plan my session" };
+      if (actions[result.intent]) return this.ask(actions[result.intent], data);
+      return { message: "I can build a session from your library, summarize recorded progress, review your last set's load, explain assistance, or choose your next exercise. I cannot assess technique, diagnose pain or give reliable general fitness advice. Try a suggested question above.", suggestions: [] };
+    }
     const chosen = plan ? [...requested, ...(balanced ? [...slots.map(s => result[s.key]), ...result.extras]
       : result.items.map(i => i.exerciseIndex))] : [];
     return checkSuggestions({
@@ -271,8 +338,20 @@ Recent sets at this load: ${p.recent.map(s => `${s.reps.length}/${s.target}`).jo
       suggestions: plan ? [{ type: "plan", items: [...new Set(chosen)].map(i => {
         const e = data.exercises[i];
         return { exerciseId: e?.id, sets: e ? suggestedSets(data, e.id) : 5, target: e?.target, load: e?.load, rest: e?.rest };
-      }) }] : result.suggestions.map(s => ({ ...s, exerciseId: data.exercises[s.exerciseIndex]?.id }))
+      }) }] : []
     }, data.exercises);
+  }
+  async nextExercise(data, sessionId) {
+    const { candidates, planned } = nextExerciseOptions(data);
+    if (!candidates.length) return nextExerciseAdvice(data, -1, planned, sessionId);
+    const schema = object({ exerciseIndex: { type: "integer", enum: candidates } });
+    const result = await this.infer([
+      { role: "system", content: `${RULES}\nChoose the next exercise only from the eligible indices. Respect the accepted plan, balance today's muscle groups, and avoid exercises already completed today. Numeric settings are applied by the app.` },
+      { role: "user", content: JSON.stringify({ ...promptContext(data), eligibleIndices: candidates, sourceSessionId: sessionId }) }
+    ], schema, 60);
+    if (!result) return null;
+    if (!candidates.includes(result.exerciseIndex)) throw new Error("Ineligible next exercise rejected.");
+    return nextExerciseAdvice(data, result.exerciseIndex, planned, sessionId);
   }
   async clear() {
     if (this.loading) throw new Error("Wait for the current model download to finish.");
