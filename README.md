@@ -48,13 +48,15 @@ The grouped library contains all 29 movements in `exercises.txt`. Matrix load/in
 
 Automatic tracking first waits for one continuous second of stillness, ignoring movements while placing the phone in its holder. Set timing starts only when armed. Resume repeats this gate; ordinary hands-free next sets do not. Gravity-only sensors use stable gravity readings, and missing samples cannot satisfy the gate.
 
-After a recorded rep, three seconds of stillness finishes the set. Motion detection stays active during rest: a completed rep starts the next set and counts its first rep; rest expiry also starts it. Missing samples are not treated as stillness. Manual mode, including explicit unavailable-sensor fallback, uses UP then DOWN for one rep. Inactivity can be changed or disabled in Settings.
+After a recorded rep, three seconds of stillness finishes the set. Pause also ends the set and enters the same recovery screen. Rest counts upward; the configured duration is a suggestion, not an automatic start. Resume or a completed motion/manual rep starts the next set and counts that rep. Finish workout remains available throughout recovery, including after the suggested time. Missing samples are not treated as stillness. Manual mode, including explicit unavailable-sensor fallback, uses UP then DOWN for one rep. Inactivity can be changed or disabled in Settings.
 
 The default target is five sets, but it is guidance: 6/5 and beyond continue until you explicitly finish the workout. Keep the app visible; backgrounding pauses tracking and rest. Screen wake lock is requested where available. Clearing workout history preserves your customized library; resetting all data restores the complete base library.
 
 Finishing pauses the workout and asks for difficulty from 1 (very easy) to 10 (maximum effort). Feedback is saved in history/backups and included in coach context. Discard the current workout from the finish dialog, or discard a saved workout from its summary with confirmation; neither deletes the exercise library or other workouts.
 
 Settings save immediately without a submit button. Invalid or empty numeric edits preserve the last valid value. Spoken cues use the saved volume independently of Web Audio availability; the test button previews audio even when workout-start cues are disabled. Your phone's media volume still controls overall loudness.
+
+Settings → Spoken voice selects a browser-exposed TTS voice and saves it automatically. Delayed voice lists refresh without losing other settings; unavailable saved voices fall back to the browser default. Download enhanced voices through the iPhone's Accessibility speech settings; Safari does not necessarily expose every installed voice. Online voices are labeled and may use the browser's speech provider. Mobile text controls use at least 16px to prevent iOS focus zoom while preserving pinch zoom.
 
 ## Local coach
 

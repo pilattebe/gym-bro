@@ -131,12 +131,16 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(rep["source"], "motion")
         self.assertGreaterEqual(rep["duration"], 450)
         self.assertNotIn("samples", json.dumps(self.state()))
-        self.page.get_by_role("button", name="Pause", exact=True).click()
+        self.page.evaluate("""()=>{
+          Object.defineProperty(document,'hidden',{value:true,configurable:true});
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
         elapsed = self.state()["active"]["elapsed"]
         self.page.evaluate("cycle(4000)")
         self.page.wait_for_timeout(400)
         self.assertEqual(self.state()["active"]["elapsed"], elapsed)
         self.assertEqual(len(self.state()["sessions"][0]["sets"][0]["reps"]), 1)
+        self.page.evaluate("Object.defineProperty(document,'hidden',{value:false,configurable:true})")
         self.page.get_by_role("button", name="Resume", exact=True).click()
         self.page.evaluate("settle(8000);cycle(10000)")
         expect(self.page.locator("#rep-count")).to_have_text("2")
@@ -150,11 +154,11 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Undo last rep", exact=False).click()
         expect(self.page.locator("#rep-count")).to_have_text("2")
         self.page.get_by_role("button", name="Finish set", exact=False).click()
-        expect(self.page.locator("#rep-count")).to_have_text(re.compile(r"0:(30|2[5-9])"))
+        expect(self.page.locator("#rep-count")).to_have_text(re.compile(r"0:0[0-4]"))
         self.assertGreater(self.state()["active"]["restRemaining"], 25)
         self.page.get_by_role("button", name="Increase load", exact=True).click()
         self.assertEqual(self.state()["sessions"][0]["sets"][0]["load"], 42.5)
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.page.evaluate("cycle(20000,2)")
         expect(self.page.locator("#rep-count")).to_have_text("1")
         self.finish()
@@ -425,13 +429,16 @@ class BrowserTests(unittest.TestCase):
         self.assertLess(result["ducked"], result["restored"])
         self.assertLess(result["stopped"], 0.0001)
 
-    def test_rest_completion_and_associated_exercise_deletion(self):
+    def test_rest_target_does_not_resume_and_associated_exercise_deletion(self):
         self.start(rest=1)
         self.page.evaluate("cycle(1000)")
         self.page.get_by_role("button", name="Finish set", exact=False).click()
-        self.page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).active.setIndex === 1")
+        self.page.wait_for_timeout(1500)
+        self.assertEqual(self.state()["active"]["phase"], "rest")
+        expect(self.page.locator("#rep-count")).to_have_text("0:01")
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.assertEqual(self.state()["active"]["phase"], "tracking")
-        self.assertAlmostEqual(self.state()["sessions"][0]["sets"][0]["restTaken"], 1, delta=0.2)
+        self.assertGreaterEqual(self.state()["sessions"][0]["sets"][0]["restTaken"], 1)
         self.finish()
         self.page.get_by_role("button", name="Close dialog").click()
         self.navigate("Exercises")
@@ -564,14 +571,15 @@ class BrowserTests(unittest.TestCase):
     def test_pause_rest_resume_and_beyond_target(self):
         self.start(manual=True, rest=10)
         self.manual_rep()
-        self.page.get_by_role("button", name="Finish set", exact=False).click()
         self.page.get_by_role("button", name="Pause", exact=True).click()
-        remaining = self.state()["active"]["restRemaining"]
-        self.page.wait_for_timeout(400)
-        self.assertEqual(self.state()["active"]["restRemaining"], remaining)
-        self.page.get_by_role("button", name="Resume rest", exact=False).click()
+        self.assertTrue(self.state()["sessions"][0]["sets"][0]["finished"])
+        self.assertEqual(self.state()["active"]["phase"], "rest")
+        self.page.wait_for_timeout(1100)
+        expect(self.page.locator("#rep-count")).to_have_text("0:01")
+        expect(self.page.get_by_role("button", name="Finish workout", exact=True)).to_be_visible()
+        expect(self.page.get_by_role("button", name="Pause", exact=True)).to_have_count(0)
         for _ in range(5):
-            self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+            self.page.get_by_role("button", name="Resume", exact=True).click()
             self.manual_rep()
             self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.locator(".live-heading")).to_contain_text("SET 6/5")
@@ -589,7 +597,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(set_["load"], 27.2)
         self.assertEqual(set_["coach"]["suggestions"][0]["state"], "accepted")
         self.assertEqual(self.state()["active"]["load"], 34)
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.manual_rep()
         self.assertEqual(self.page.evaluate("setCalls.length"), 1)
         self.page.get_by_role("button", name="Finish set", exact=False).click()
@@ -604,14 +612,14 @@ class BrowserTests(unittest.TestCase):
         decision = self.state()["sessions"][0]["sets"][1]["coach"]["suggestions"][0]
         self.assertEqual(decision["state"], "denied")
         self.assertEqual(decision["userResponse"], "no thanks")
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.manual_rep()
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.get_by_role("button", name="Accept", exact=True)).to_be_visible()
         self.page.evaluate("voiceRecognition.onresult({results:[[{transcript:'yes please'}]]})")
         self.assertEqual(self.state()["sessions"][0]["sets"][2]["coach"]["suggestions"][0]["state"], "accepted")
         self.page.get_by_role("button", name="Stop voice", exact=False).click()
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.manual_rep()
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         self.page.get_by_role("button", name="Decline", exact=True).click()
@@ -722,7 +730,7 @@ class BrowserTests(unittest.TestCase):
         self.manual_rep()
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.get_by_role("button", name="Accept", exact=True)).to_be_visible()
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         for width, height in [(375, 667), (393, 852), (852, 393)]:
             self.page.set_viewport_size({"width": width, "height": height})
             for name in ["UP", "Pause", "Finish set", "Finish workout", "Accept", "Decline", "Voice yes / no"]:
@@ -754,7 +762,7 @@ class BrowserTests(unittest.TestCase):
         self.manual_rep()
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.get_by_role("button", name="Accept", exact=True)).to_be_visible()
-        self.page.get_by_role("button", name="Skip rest & start next set", exact=False).click()
+        self.page.get_by_role("button", name="Resume", exact=True).click()
         self.manual_rep()
         self.page.get_by_role("button", name="Accept", exact=True).click()
         self.assertEqual(self.state()["sessions"][0]["sets"][1]["load"], 27.2)
@@ -911,6 +919,69 @@ class BrowserTests(unittest.TestCase):
         }""")
         self.assertEqual([item["volume"] for item in result], [1, .25, 1])
         self.assertEqual([item["text"] for item in result], ["Ready when you are.", "Quiet cue", "Loud cue"])
+
+    def test_finish_during_zero_target_rest_does_not_add_a_set(self):
+        self.start(manual=True, rest=0)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Pause", exact=True).click()
+        self.page.wait_for_timeout(1100)
+        self.assertEqual(self.state()["active"]["phase"], "rest")
+        expect(self.page.locator("#rep-count")).to_have_text("0:01")
+        active_time = self.state()["sessions"][0]["sets"][0]["duration"]
+        self.finish()
+        saved = self.state()["sessions"][0]
+        self.assertEqual(len(saved["sets"]), 1)
+        self.assertEqual(saved["sets"][0]["duration"], active_time)
+        self.assertGreaterEqual(saved["sets"][0]["restTaken"], 1)
+
+    def test_mobile_text_fields_do_not_trigger_small_font_zoom(self):
+        def check_fields():
+            fields = self.page.locator("#main input:not([type=checkbox]):not([type=range]):not([type=file]), #main textarea, #main select, dialog[open] input:not([type=checkbox]), dialog[open] textarea, dialog[open] select")
+            self.assertGreater(fields.count(), 0)
+            for field in fields.all():
+                self.assertGreaterEqual(field.evaluate("(el)=>parseFloat(getComputedStyle(el).fontSize)"), 16)
+                field.focus()
+                self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+        self.navigate("Settings")
+        check_fields()
+        self.navigate("Coach")
+        check_fields()
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Edit Seated Row", exact=True).click()
+        check_fields()
+        self.page.get_by_role("button", name="Close dialog").click()
+        viewport = self.page.locator('meta[name="viewport"]').get_attribute("content")
+        self.assertNotIn("user-scalable=no", viewport)
+        self.assertNotIn("maximum-scale=1", viewport)
+
+    def test_voice_selection_delayed_list_and_unavailable_fallback(self):
+        self.page.add_init_script("""(()=>{
+          window.browserVoices=[];window.spoken=[];
+          window.testSpeech=new EventTarget();
+          Object.assign(testSpeech,{getVoices:()=>browserVoices,cancel(){},resume(){},
+            speak(u){spoken.push({voice:u.voice?.voiceURI || null,lang:u.lang || null});}});
+          Object.defineProperty(window,'speechSynthesis',{value:testSpeech,configurable:true});
+          window.SpeechSynthesisUtterance=class{constructor(text){this.text=text;}};
+        })();""")
+        self.page.reload()
+        self.navigate("Settings")
+        self.page.evaluate("""()=>{
+          browserVoices=[{voiceURI:'enhanced-en',name:'Enhanced English',lang:'en-GB',localService:true}];
+          testSpeech.dispatchEvent(new Event('voiceschanged'));
+        }""")
+        self.page.get_by_role("combobox", name="Spoken voice", exact=True).select_option("enhanced-en")
+        self.assertEqual(self.state()["settings"]["spokenVoice"], "enhanced-en")
+        self.assertFalse(self.state()["settings"]["voice"])
+        self.page.get_by_role("button", name="Enable & test audio").click()
+        self.assertEqual(self.page.evaluate("spoken[0]"), {"voice": "enhanced-en", "lang": "en-GB"})
+        self.page.reload()
+        self.navigate("Settings")
+        expect(self.page.get_by_role("combobox", name="Spoken voice", exact=True)).to_have_value("enhanced-en")
+        expect(self.page.get_by_role("combobox", name="Spoken voice", exact=True)).to_contain_text("Saved voice unavailable")
+        self.page.get_by_role("button", name="Enable & test audio").click()
+        self.assertIsNone(self.page.evaluate("spoken[0].voice"))
+        self.page.get_by_role("combobox", name="Spoken voice", exact=True).select_option("")
+        self.assertEqual(self.state()["settings"]["spokenVoice"], "")
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

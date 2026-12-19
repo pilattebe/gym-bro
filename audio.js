@@ -1,5 +1,6 @@
 export class AudioCues {
   constructor(settings) { this.settings = settings; this.context = null; this.sequence = 0; }
+  voices() { return window.speechSynthesis?.getVoices?.() || []; }
   async activate() {
     window.speechSynthesis?.resume();
     try {
@@ -48,6 +49,8 @@ export class AudioCues {
     if (p.speech && window.speechSynthesis) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(message); utterance.volume = p.volume;
+      const voice = this.voices().find(v => v.voiceURI === p.spokenVoice);
+      if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
       utterance.onend = restore; utterance.onerror = restore;
       window.speechSynthesis.resume();
       window.speechSynthesis.speak(utterance);

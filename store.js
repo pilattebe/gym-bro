@@ -8,7 +8,7 @@ export function defaults() {
     version: 1,
     catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES),
     sessions: [], active: null, conversation: [], plan: [],
-    settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, voice: false, coachAutoLoad: true,
+    settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, voice: false, spokenVoice: "", coachAutoLoad: true,
       events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
   };
 }
@@ -64,7 +64,7 @@ export function validate(data) {
       assert(safeId(set.id) && !allSetIds.has(set.id), "Duplicate or invalid set.");
       allSetIds.add(set.id);
       assert(Number.isInteger(set.target) && bounds(set.target, 1, 100) && bounds(set.load, 0, 1000) && bounds(set.duration, 0, 86400000) && bounds(set.rest, 0, 1800) && Array.isArray(set.reps) && set.reps.length <= 1000 && typeof set.finished === "boolean", "Invalid set data.");
-      assert(set.restTaken === undefined || bounds(set.restTaken, 0, 1800), "Invalid recorded rest.");
+      assert(set.restTaken === undefined || bounds(set.restTaken, 0, 86400), "Invalid recorded rest.");
       let previous = -1;
       for (const rep of set.reps) {
         assert(safeId(rep.id) && !allRepIds.has(rep.id) && bounds(rep.at, 0, 86400000) && rep.at >= previous && bounds(rep.duration, 0, 86400000) && ["motion", "manual", "correction"].includes(rep.source), "Invalid rep events.");
@@ -87,6 +87,7 @@ export function validate(data) {
   }
   const p = data.settings;
   assert(p && bounds(p.volume, 0, 1) && text(p.instructions) && text(p.goals), "Invalid preferences.");
+  assert(p.spokenVoice === undefined || text(p.spokenVoice, 2000), "Invalid spoken voice.");
   for (const k of ["muted", "tones", "speech", "background"]) assert(typeof p[k] === "boolean", "Invalid audio preferences.");
   for (const k of ["start", "set", "rest", "target", "coach"]) assert(typeof p.events?.[k] === "boolean", "Invalid cue preferences.");
   assert(p.mode === undefined || ["auto", "manual"].includes(p.mode), "Invalid input mode.");

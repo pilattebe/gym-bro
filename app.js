@@ -145,15 +145,15 @@ function cadenceText(sets) {
 function livePage() {
   if (!data.active) { page = "home"; return home(); }
   const a = data.active, e = exercise(session().exerciseId), set = currentSet();
-  const resting = a.phase === "rest" || a.phase === "ready" || (a.phase === "paused" && a.resumePhase === "rest");
+  const resting = ["rest", "ready"].includes(a.phase) || (a.phase === "paused" && set.finished);
   return `<section class="live-shell"><div class="live-heading"><div><span class="eyebrow">YOUR WORKOUT / SET ${a.setIndex + 1}/${a.plannedSets || 5}</span><h1>${escape(e.name)}</h1></div><span class="badge">${resting ? "RECOVERY" : "IN SESSION"}</span></div>
     <div class="live-status" id="live-status" role="status"></div>
-    <div class="rep-display"><span class="eyebrow">${resting ? "TAKE A BREATHER" : "REPS COMPLETED"}</span><div class="rep-number" id="rep-count">${resting ? time(Math.ceil(a.restRemaining) * 1000) : set.reps.length}</div><span class="rep-goal">${resting ? "REST REMAINING" : `of ${set.target} target reps`}</span><div class="rep-progress"><i id="rep-progress" style="width:${Math.min(100, set.reps.length / set.target * 100)}%"></i></div></div>
+    <div class="rep-display"><span class="eyebrow">${resting ? "PAUSE / REST" : "REPS COMPLETED"}</span><div class="rep-number" id="rep-count">${resting ? time(Math.floor(set.restTaken || 0) * 1000) : set.reps.length}</div><span class="rep-goal">${resting ? `REST ELAPSED · ${a.rest}s suggested` : `of ${set.target} target reps`}</span><div class="rep-progress"><i id="rep-progress" style="width:${Math.min(100, set.reps.length / set.target * 100)}%"></i></div></div>
     <div class="live-metrics"><div><span>${resting ? "NEXT SET LOAD" : "CURRENT LOAD"}</span><div class="load-controls"><button data-action="load-minus" aria-label="Decrease load">−</button><button class="load-value" data-action="exact-load" aria-label="Edit exact load"><b id="live-load">${resting ? a.load : set.load}</b><small> kg</small></button><button data-action="load-plus" aria-label="Increase load">+</button></div></div><div class="elapsed"><span>${resting ? "LAST SET TIME" : "ACTIVE SET TIME"}</span><strong id="elapsed">${time(a.elapsed)}</strong><small>Approximate timing</small></div></div>
     ${a.mode === "manual" ? `<button class="button primary manual-stroke" data-action="manual-stroke" ${a.phase === "paused" ? "disabled" : ""}>${a.manualPhase === "down" ? "DOWN" : "UP"}</button>` : `<button class="text-button switch-manual" data-action="manual-mode">Use manual UP / DOWN</button>`}
-    ${resting ? `<div class="live-actions"><button class="button primary" data-action="${a.phase === "paused" ? "resume" : "next-set"}">${a.phase === "paused" ? "Resume rest" : "Skip rest & start next set"} ${icon("arrow")}</button><button class="button secondary" data-action="${a.phase === "paused" ? "finish-workout" : "pause"}">${a.phase === "paused" ? "Finish workout" : "Pause"}</button></div>` :
+    ${resting ? `<div class="live-actions"><button class="button primary" data-action="${a.phase === "paused" ? "resume" : "next-set"}">Resume ${icon("arrow")}</button><button class="button secondary" data-action="finish-workout">Finish workout</button></div>` :
       `<div class="correction-row"><button class="text-button" data-action="undo-rep">↶ Undo last rep</button><button class="text-button" data-action="add-rep">+ Correct missed rep</button></div><div class="live-actions"><button class="button secondary" data-action="${a.phase === "paused" ? "resume" : "pause"}">${a.phase === "paused" ? "Resume" : "Pause"}</button><button class="button primary" data-action="finish-set">Finish set ${icon("check")}</button></div>`}
-    <div id="set-advice">${setAdvice()}</div><div class="live-bottom"><button class="text-button" data-action="voice">${icon("mic")} ${voiceWanted ? "Stop voice" : "Voice yes / no"}</button><button class="text-button" data-action="live-coach">${icon("spark")} Ask coach</button><button class="text-button" data-action="mute">${icon(data.settings.muted ? "mute" : "sound")} ${data.settings.muted ? "Muted" : "Audio on"}</button>${resting && a.phase === "paused" ? "" : '<button class="text-button" data-action="finish-workout">Finish workout</button>'}</div></section>`;
+    <div id="set-advice">${setAdvice()}</div><div class="live-bottom"><button class="text-button" data-action="voice">${icon("mic")} ${voiceWanted ? "Stop voice" : "Voice yes / no"}</button><button class="text-button" data-action="live-coach">${icon("spark")} Ask coach</button><button class="text-button" data-action="mute">${icon(data.settings.muted ? "mute" : "sound")} ${data.settings.muted ? "Muted" : "Audio on"}</button>${resting ? "" : '<button class="text-button" data-action="finish-workout">Finish workout</button>'}</div></section>`;
 }
 function setAdvice() {
   const sets = session()?.sets || [];
@@ -174,16 +174,24 @@ function coachPage() {
 function settingsPage() {
   const p = data.settings;
   return `${heading("MAKE IT YOURS", "Less friction. More focus.", "Preferences, privacy, and the things that keep you moving.")}
-    <div class="settings-grid"><form id="settings-form" class="panel settings-panel"><h2>Hands-free tracking</h2><label class="field">Rep input mode<select name="mode"><option value="auto" ${p.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${p.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label><label class="field">Finish set after inactivity (seconds)<input name="inactivity" type="number" min="0" max="30" step="any" value="${p.inactivity}"></label><p class="fine-print">Default: 3 seconds of stillness after a rep. Set 0 to disable. Rest expiry or a completed rep starts the next set. The exercise never ends automatically; 6/5 and beyond are allowed. Keep the app visible and the phone securely attached.</p>
+    <div class="settings-grid"><form id="settings-form" class="panel settings-panel"><h2>Hands-free tracking</h2><label class="field">Rep input mode<select name="mode"><option value="auto" ${p.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${p.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label><label class="field">Finish set after inactivity (seconds)<input name="inactivity" type="number" min="0" max="30" step="any" value="${p.inactivity}"></label><p class="fine-print">Default: 3 seconds of stillness after a rep. Set 0 to disable. Pause also ends the set. Recovery counts upward until Resume or a completed rep starts the next set; the rest target is only a suggestion. The exercise never ends automatically; 6/5 and beyond are allowed. Keep the app visible and the phone securely attached.</p>
     <h2>Audio & cues</h2><p>Enable audio with a tap. Visual controls always work.</p>
     ${toggle("muted", "Mute all app audio", p.muted)}${toggle("tones", "Short tones", p.tones)}${toggle("speech", "Spoken cues", p.speech)}${toggle("background", "App background focus tone", p.background)}
-    <label class="field">Volume<input type="range" name="volume" min="0" max="1" step="0.05" value="${p.volume}"></label><fieldset><legend>Play cues for</legend>${Object.entries({start:"Workout start",set:"Set completion",rest:"Rest completion",target:"Target milestone",coach:"Coach messages"}).map(([k, label]) => toggle(`event-${k}`, label, p.events[k])).join("")}</fieldset><p class="fine-print">App-controlled background audio ducks during cues and smoothly restores. Gym Bro cannot control music or audio in other apps.</p><button type="button" class="button secondary" data-action="test-audio">Enable & test audio</button>
+    <label class="field">Volume<input type="range" name="volume" min="0" max="1" step="0.05" value="${p.volume}"></label><label class="field">Spoken voice<select name="spokenVoice" id="spoken-voice">${voiceOptions()}</select></label><p class="fine-print">Only voices exposed by this browser can be selected. Download enhanced voices in iPhone Accessibility speech settings, then reopen the app. Some downloaded voices may not be available to Safari. Voices marked online may use the browser's speech provider.</p><fieldset><legend>Play cues for</legend>${Object.entries({start:"Workout start",set:"Set completion",rest:"Rest completion",target:"Target milestone",coach:"Coach messages"}).map(([k, label]) => toggle(`event-${k}`, label, p.events[k])).join("")}</fieldset><p class="fine-print">App-controlled background audio ducks during cues and smoothly restores. Gym Bro cannot control music or audio in other apps.</p><button type="button" class="button secondary" data-action="test-audio">Enable & test audio</button>
     <h2 class="settings-subheading">Coach instructions</h2><label class="field">Training goals<textarea name="goals" maxlength="20000">${escape(p.goals)}</textarea></label><label class="field">Global instructions<textarea name="instructions" maxlength="20000" placeholder="What should your coach keep in mind?">${escape(p.instructions)}</textarea></label><p class="fine-print">Changes save automatically. Voice volume also depends on your phone's media volume.</p></form>
     <div><section class="panel settings-panel"><h2>Your data stays yours.</h2><p>Exercises, workouts, preferences, instructions, and conversations are stored in this browser's localStorage. No account, analytics, or cloud sync. Private browsing and clearing browser data can remove records.</p><div class="button-stack"><button class="button secondary" data-action="export" ${damaged ? "disabled" : ""}>${icon("download")} Export complete backup</button>${damaged && savedRaw !== undefined ? '<button class="button secondary" data-action="export-original">Export unreadable original data</button>' : ""}<label class="button secondary file-label">${icon("plus")} Import backup<input id="import-file" type="file" accept=".json,application/json"></label><button class="button secondary" data-action="persist-storage">Request persistent storage</button></div><p class="fine-print">Imports are validated and previewed. Choose merge or replace, then explicitly confirm. Model files are not included in backups.</p></section>
     <section class="panel settings-panel"><h2>Install & offline</h2><p>Use Chrome's Install app, or Safari's Share → Add to Home Screen. Installation is optional, including for coaching. The coach requires usable WebGPU and enough device memory in both Safari and the installed app. After the first successful load, the workout app works offline. Motion requires HTTPS (localhost works for development).</p><button class="button secondary" data-action="install">Install Gym Bro</button></section>
     <section class="panel settings-panel"><h2>Clear local content</h2><p>Download a backup before removing anything. Resetting restores the full base exercise library.</p><div class="button-stack"><button class="button secondary" data-action="clear-history">Clear workout history</button><button class="button secondary" data-action="clear-conversation">Clear coach conversation</button><button class="button secondary" data-action="clear-model">Remove downloaded model</button><button class="button danger" data-action="delete-all">Reset all local data</button></div></section></div></div>`;
 }
 function toggle(name, label, checked) { return `<label class="toggle-row"><span>${label}</span><input type="checkbox" name="${name}" ${checked ? "checked" : ""}><span class="toggle" aria-hidden="true"></span></label>`; }
+function voiceOptions() {
+  const voices = audio.voices(), selected = data.settings.spokenVoice || "";
+  return `<option value="">Browser default</option>${selected && !voices.some(v => v.voiceURI === selected) ? `<option value="${escape(selected)}" selected>Saved voice unavailable · using browser default</option>` : ""}${voices.map(v => `<option value="${escape(v.voiceURI)}" ${selected === v.voiceURI ? "selected" : ""}>${escape(v.name)} · ${escape(v.lang)}${v.localService ? "" : " · online"}</option>`).join("")}`;
+}
+window.speechSynthesis?.addEventListener?.("voiceschanged", () => {
+  const select = document.querySelector("#spoken-voice");
+  if (select) select.innerHTML = voiceOptions();
+});
 function openDialog(title, body, onSubmit) {
   if (dialog.open) dialog.close();
   dialog.innerHTML = `<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close dialog">${icon("close")}</button></div>${body}`;
@@ -217,7 +225,7 @@ function setup(id, planIndex = null) {
   if (data.active) { notify("Finish your current workout before starting another."); page = "live"; render(); return; }
   const e = exercise(id); if (!e) return;
   const plan = planIndex !== null ? data.plan[planIndex] : null;
-  openDialog(escape(e.name), `<span class="eyebrow">SET UP. THEN GET TO WORK.</span><form id="setup-form">${fields({ ...e, ...plan })}<label class="field">Rep input mode<select name="mode"><option value="auto" ${data.settings.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${data.settings.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label><p class="fine-print">Motion permission is requested only when you start. Attach the phone securely. Default: 3 seconds of stillness ends a set; rest expiry or a rep starts the next. Target sets are guidance, never an automatic stop.</p><button class="button full-width" type="submit">Start workout ${icon("arrow")}</button></form>`, async form => {
+  openDialog(escape(e.name), `<span class="eyebrow">SET UP. THEN GET TO WORK.</span><form id="setup-form">${fields({ ...e, ...plan })}<label class="field">Rep input mode<select name="mode"><option value="auto" ${data.settings.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${data.settings.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label><p class="fine-print">Motion permission is requested only when you start. Attach the phone securely. Default: 3 seconds of stillness ends a set; recovery lasts until Resume or a rep starts the next. Target sets are guidance, never an automatic stop.</p><button class="button full-width" type="submit">Start workout ${icon("arrow")}</button></form>`, async form => {
     const values = numericValues(form); if (!validValues(values)) return notify("Please check your workout values.");
     if (damaged) return notify("Recover your preserved data in Settings before starting a workout.");
     // The permission request must happen synchronously within this submit gesture.
@@ -338,21 +346,20 @@ function tick() {
   if (a.phase === "tracking" && a.mode === "manual" && a.manualPhase === "up" && currentSet().reps.length
     && data.settings.inactivity > 0 && now - lastMovement >= data.settings.inactivity * 1000) { finishSet(); return; }
   if (a.phase === "rest") {
-    currentSet().restTaken = Math.min(a.rest, (currentSet().restTaken || 0) + Math.min(a.restRemaining, delta / 1000));
-    a.restRemaining = Math.max(0, a.restRemaining - delta / 1000);
-    if (a.restRemaining === 0) { a.phase = "ready"; nextSet(true); audio.cue("rest", "Next set."); }
+    currentSet().restTaken = Math.min(86400, (currentSet().restTaken || 0) + delta / 1000);
+    a.restRemaining = Math.max(0, a.rest - currentSet().restTaken);
   }
   updateLive();
 }
 function updateLive() {
   if (page !== "live" || !data.active) return;
-  const a = data.active, set = currentSet(), rest = ["rest", "ready"].includes(a.phase) || (a.phase === "paused" && a.resumePhase === "rest");
+  const a = data.active, set = currentSet(), rest = ["rest", "ready"].includes(a.phase) || (a.phase === "paused" && set.finished);
   const status = document.querySelector("#live-status");
   if (status) {
     status.classList.toggle("warning", a.blocked && !rest);
-    status.textContent = a.phase === "paused" ? "Paused. Timers, motion, voice and audio stopped." : a.mode === "auto" && a.blocked ? streamState === "settling" ? "Hold the phone still for 1 second. Mounting movements are ignored." : "Waiting for motion data. Manual fallback is available." : rest ? "Rest ends automatically, or finish one rep to start the next set." : a.mode === "manual" ? streamState : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
+    status.textContent = a.phase === "paused" ? "Tracking suspended. Timers, motion, voice and audio stopped. Tap Resume when ready." : a.mode === "auto" && a.blocked ? streamState === "settling" ? "Hold the phone still for 1 second. Mounting movements are ignored." : "Waiting for motion data. Manual fallback is available." : rest ? "Pause / rest. Tap Resume or finish one rep to start the next set." : a.mode === "manual" ? streamState : `Motion connected · ${data.settings.inactivity ? `${data.settings.inactivity}-second stillness finishes a set` : "Inactivity finish disabled"}`;
   }
-  const count = document.querySelector("#rep-count"); if (count) count.textContent = rest ? time(Math.ceil(a.restRemaining) * 1000) : set.reps.length;
+  const count = document.querySelector("#rep-count"); if (count) count.textContent = rest ? time(Math.floor(set.restTaken || 0) * 1000) : set.reps.length;
   const elapsed = document.querySelector("#elapsed"); if (elapsed) elapsed.textContent = time(a.elapsed);
   const bar = document.querySelector("#rep-progress"); if (bar) bar.style.width = `${Math.min(100, set.reps.length / set.target * 100)}%`;
   const load = document.querySelector("#live-load"); if (load) load.textContent = rest ? a.load : set.load;
@@ -369,16 +376,17 @@ async function resume() {
   a.phase = a.resumePhase === "paused" ? "tracking" : a.resumePhase; a.blocked = a.mode !== "manual";
   a.manualPhase = "up"; a.idleMs = 0; lastTick = lastMovement = performance.now();
   audio.activate(); if (permission) await handlePermission(permission); else { streamState = "Manual UP / DOWN · two clicks per rep."; save(); render(); }
+  if (data.active?.phase === "rest" && currentSet().finished) nextSet();
   requestWakeLock();
 }
 function finishSet() {
   if (!data.active || currentSet().finished) return;
   const a = data.active, set = currentSet();
   set.duration = a.elapsed; set.finished = true; a.phase = "rest"; a.restRemaining = a.rest; a.manualPhase = "up";
+  lastTick = performance.now();
   detector.clearCycle();
   exercise(session().exerciseId).load = a.load;
   audio.cue("set", "Set complete."); save(); render(); queueSetCoach(session().id, set.id);
-  if (a.rest === 0) nextSet(true);
 }
 function nextSet(preserveCycle = false) {
   const a = data.active; if (!a || !["rest", "ready"].includes(a.phase)) return;
@@ -391,6 +399,7 @@ function nextSet(preserveCycle = false) {
     detectorOrigin = null;
   }
   if (a.mode === "auto" && !motionGranted) useManual("Motion access must be resumed with a tap.");
+  audio.cue("rest", "Next set.");
   save(); render();
 }
 function finishWorkout() {
@@ -656,7 +665,7 @@ document.addEventListener("click", async event => {
         stopVoice(); save(true); page = "exercises"; render();
       }); break;
     }
-    case "pause": pause(); break;
+    case "pause": finishSet(); break;
     case "resume": await resume(); break;
     case "manual-mode": useManual(); break;
     case "manual-stroke": manualStroke(); break;
