@@ -22,3 +22,31 @@ dialog{border:1px solid #e0e7d7;border-radius:18px;padding:27px;max-width:570px;
 .coach-prompts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0}.coach-prompts .button{min-height:44px;padding:8px;font-size:12px}.coach-content{flex:1;min-height:0;overflow:auto}.coach-content .messages{max-height:none;overflow:visible;margin-bottom:12px}.coach-content .coach-welcome{padding:12px 8px}.coach-chat>.section-heading{margin-bottom:4px}.coach-chat .coach-status{margin:4px 0}.coach-input{flex-shrink:0}.next-exercise .button{margin:4px 6px 0 0}#live-coach-reply{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:800px),(pointer:coarse){.coach-page{padding-top:12px}.coach-page .page-heading{margin-bottom:12px}.coach-page .page-heading h1{font-size:24px}.coach-page .page-heading p{margin-bottom:0}.coach-chat{height:calc(100dvh - 270px - var(--safe-top) - var(--safe-bottom));min-height:0}}
 @media(orientation:landscape) and (max-height:550px){.coach-page .page-heading{display:none}.coach-chat{height:calc(100dvh - 160px - var(--safe-top) - var(--safe-bottom));padding:12px}.coach-prompts{grid-template-columns:repeat(4,minmax(0,1fr))}.coach-prompts .button{font-size:10px}}
+.save-status{font-size:10px;color:var(--muted);white-space:nowrap}
+.advanced-settings{margin:12px 0;border:1px solid var(--line);border-radius:9px;padding:0 14px}
+.advanced-settings>summary{cursor:pointer;min-height:44px;padding:13px 0;font-size:13px;font-weight:600}
+.previous-workout{margin:16px 0;padding:12px;background:#f0f4e9;border-radius:9px;font-size:12px}
+.previous-workout p{margin:6px 0 0;font-size:12px}
+.position-fields>div{display:flex;align-items:center;gap:10px}
+.position-fields .field{flex:1;min-width:0}
+.position-fields strong{min-width:80px;font-size:13px}
+.position-button{display:flex;max-width:100%;margin:0 auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@media(max-width:420px){.save-status{font-size:9px}.setup-primary .field:last-child{grid-column:1/-1}.position-button{font-size:10px}}
+@media(orientation:landscape) and (max-height:550px){.position-button{grid-column:2;margin:0;min-height:44px}.live-shell{grid-template-rows:auto auto auto auto auto auto auto auto}.live-bottom{grid-row:8}}
+@media(orientation:landscape) and (max-height:550px){.live-shell{padding:4px 12px}}
+@media(max-width:420px){.live-shell .rep-number{font-size:78px!important}}
+@media(max-height:730px) and (max-width:420px){.live-shell .rep-number{font-size:60px!important}}
+@media(orientation:landscape) and (max-height:550px){
+  .live-heading{grid-row:1}.live-status{grid-row:2}
+  .live-metrics{grid-column:2;grid-row:3}
+  .position-button{grid-column:1;grid-row:3;max-width:100%}
+  .rep-display{grid-column:1;grid-row:4/6;padding:0!important}
+  .live-shell .rep-number{font-size:50px!important}
+  .manual-stroke,.switch-manual{grid-column:2;grid-row:4}
+  .correction-row{grid-column:2;grid-row:5}
+  .live-actions{grid-column:2;grid-row:6}
+  #set-advice{grid-column:1;grid-row:6/8}
+  .set-advice{max-height:86px}
+  .live-bottom{grid-column:2;grid-row:7;gap:4px}
+  .live-bottom .text-button{font-size:9px}
+}

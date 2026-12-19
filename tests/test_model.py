@@ -11,7 +11,7 @@ import unittest
 from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
-from test_app import SILENT_AUDIO_INIT
+from test_app import SILENT_AUDIO_INIT, wait_for_saved
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:8767"
@@ -54,9 +54,6 @@ class RealModelTests(unittest.TestCase):
         cls.page.on("console", lambda message: print(f"MODEL: {message.text}", flush=True)
                     if message.type == "error" else None)
         cls.page.add_init_script("""
-          if(!sessionStorage.getItem('model-fixture-reset')){
-            localStorage.removeItem('gym-bro-v1');sessionStorage.setItem('model-fixture-reset','1');
-          }
           window.realGPU=navigator.gpu;
           if(!location.hash.includes('auto-coach'))Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});
         """)
@@ -66,6 +63,12 @@ class RealModelTests(unittest.TestCase):
           for(const key of await caches.keys())if(key.startsWith('gym-bro-shell-'))await caches.delete(key);
         }""")
         cls.page.reload()
+        expect(cls.page.locator("#main")).to_be_visible()
+        cls.page.wait_for_function("document.querySelector('#save-status')?.textContent === 'Saved on device'")
+        cls.page.evaluate("""async()=>{
+          const {Persistence}=await import('./persistence.js'),{defaults}=await import('./store.js');
+          const storage=new Persistence();await storage.open();await storage.replace(defaults());storage.channel?.close();storage.database.close();
+        }""")
         cls.page.evaluate("navigator.serviceWorker.ready")
         cls.page.reload()
         cls.page.wait_for_function("navigator.serviceWorker.controller !== null")
@@ -250,22 +253,25 @@ class RealModelTests(unittest.TestCase):
             page.locator(".mobile-nav").get_by_role("button", name="Overview", exact=True).click()
             page.get_by_role("button", name="Start a workout", exact=True).click()
             page.locator("dialog").get_by_role("button", name="Start Chest Press", exact=True).click()
+            page.get_by_text("Advanced settings", exact=True).click()
             page.get_by_label("Rep input mode").select_option("manual")
             page.get_by_label("Target reps", exact=True).fill("1")
             page.get_by_role("button", name="Start workout", exact=True).click()
             page.get_by_role("button", name="UP", exact=True).click()
             page.get_by_role("button", name="DOWN", exact=True).click()
             page.get_by_role("button", name="Finish set", exact=False).click()
-            page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).sessions[0].sets[0].coach.status === 'ready'",
+            wait_for_saved(page, "async()=> (await savedState()).sessions[0]?.sets[0]?.coach?.status === 'ready'",
                                    timeout=120000)
             expect(page.locator("#set-advice")).to_contain_text("Hold load")
             page.get_by_role("button", name="Finish workout", exact=True).click()
             page.get_by_label("How difficult was it?").select_option("5")
             page.locator("dialog").get_by_role("button", name="Finish workout", exact=True).click()
-            page.wait_for_function("JSON.parse(localStorage.getItem('gym-bro-v1')).sessions[0].nextExercise?.status === 'ready'",
+            wait_for_saved(page, "async()=> (await savedState()).sessions[0]?.nextExercise?.status === 'ready'",
                                    timeout=120000)
             expect(page.locator("dialog .next-exercise")).to_contain_text("Next:")
             page.get_by_role("button", name="Close dialog").click()
+            page.wait_for_function("document.querySelector('#save-status')?.textContent === 'Saved on device'")
+            self.assertTrue(page.evaluate("async()=>!!navigator.serviceWorker.controller && !!(await caches.match('./'))"))
             self.context.set_offline(True)
             page.reload()
             page.locator(".mobile-nav").get_by_role("button", name="Coach", exact=True).click()

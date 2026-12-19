@@ -3,10 +3,39 @@ import { BASE_EXERCISES, canonicalName } from "./catalog.js";
 export const KEY = "gym-bro-v1";
 export const uid = () => crypto.randomUUID();
 export const bounds = (value, min, max) => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+export function localDate(value = new Date()) {
+  const d = new Date(value);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+export function makeSet(values) {
+  return { id: uid(), target: values.target, load: values.load, rest: values.rest, restTaken: 0, reps: [], duration: 0, finished: false };
+}
+export function recoverActive(data) {
+  const a = data.active;
+  if (!a) return data;
+  const s = data.sessions.find(s => s.id === a.sessionId);
+  if (!s.sets[a.setIndex]) s.sets.push(makeSet(a));
+  const set = s.sets[a.setIndex];
+  set.finished = true;
+  a.phase = "rest"; a.restPaused = true; a.blocked = true; a.manualPhase = "up";
+  return data;
+}
+export function snapshot(data) {
+  const out = structuredClone(data);
+  for (const s of out.sessions) {
+    if (s.nextExercise) for (const key of ["exerciseId", "response"]) if (s.nextExercise[key] === undefined) delete s.nextExercise[key];
+    if (s.id === out.active?.sessionId) {
+      const current = s.sets[out.active.setIndex];
+      s.sets = s.sets.filter(set => set.reps.length);
+      out.active.setIndex = current?.reps.length ? s.sets.findIndex(set => set.id === current.id) : s.sets.length;
+    } else s.sets = s.sets.filter(set => set.reps.length);
+  }
+  return out;
+}
 export function defaults() {
   return {
     version: 1,
-    catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES),
+    catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES).map(e => ({ ...e, archived: false, notes: "", positions: [{ id: "seat", label: "Seat", value: "" }] })),
     sessions: [], active: null, conversation: [], plan: [],
     settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, sensitivity: 1.25, voice: false, spokenVoice: "", coachAutoLoad: true,
       events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
@@ -18,6 +47,9 @@ export function migrate(data) {
     e.group ??= base?.group || "Custom";
     e.sets ??= 5;
     e.assisted ??= base?.assisted || false;
+    e.archived ??= false;
+    e.notes ??= "";
+    e.positions ??= [{ id: "seat", label: "Seat", value: "" }];
   }
   if (!data.catalogVersion || data.catalogVersion < 2) {
     for (const base of BASE_EXERCISES) {
@@ -28,11 +60,22 @@ export function migrate(data) {
     data.catalogVersion = 2;
   }
   for (const [key, value] of Object.entries(defaults().settings)) data.settings[key] ??= value;
+  for (const s of data.sessions) {
+    s.trainingDate ??= localDate(s.date);
+    for (const set of s.sets) for (const rep of set.reps) {
+      rep.load ??= set.load;
+      rep.positions ??= [];
+    }
+    if (s.id !== data.active?.sessionId) s.sets = s.sets.filter(set => set.reps.length);
+  }
   if (data.active) {
     data.active.mode ??= "auto";
     data.active.manualPhase = "up";
     data.active.idleMs = 0;
     data.active.plannedSets ??= data.sessions.find(s => s.id === data.active.sessionId)?.targetSets || 5;
+    data.active.positions ??= structuredClone(data.exercises.find(e => e.id === data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId)?.positions || []);
+    data.active.restPaused ??= false;
+    if (["paused", "ready"].includes(data.active.phase)) recoverActive(data);
   }
   return data;
 }
@@ -40,6 +83,10 @@ function assert(ok, message) { if (!ok) throw new Error(message); }
 function text(value, max = 20000) { return typeof value === "string" && value.length <= max; }
 function safeId(value) { return typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value); }
 function ids(items) { return new Set(items.map(x => x.id)).size === items.length; }
+function positions(value) {
+  return Array.isArray(value) && value.length <= 20 && ids(value)
+    && value.every(p => safeId(p.id) && text(p.label, 60) && p.label.trim() && text(p.value, 100));
+}
 export function validate(data) {
   assert(data && data.version === 1, "Unsupported or incomplete backup.");
   assert(Array.isArray(data.exercises) && data.exercises.length <= 500 && ids(data.exercises), "Invalid exercise library.");
@@ -49,6 +96,9 @@ export function validate(data) {
     assert(e.group === undefined || text(e.group, 100), "Invalid exercise group.");
     assert(e.sets === undefined || (Number.isInteger(e.sets) && bounds(e.sets, 1, 20)), "Invalid target sets.");
     assert(e.assisted === undefined || typeof e.assisted === "boolean", "Invalid assistance setting.");
+    assert(e.archived === undefined || typeof e.archived === "boolean", "Invalid archive setting.");
+    assert(e.notes === undefined || text(e.notes), "Invalid machine notes.");
+    assert(e.positions === undefined || positions(e.positions), "Invalid machine positions.");
   }
   assert(Array.isArray(data.sessions) && data.sessions.length <= 10000 && ids(data.sessions), "Invalid sessions.");
   const exerciseIds = new Set(data.exercises.map(e => e.id));
@@ -59,6 +109,7 @@ export function validate(data) {
     assert(safeId(s.id) && exerciseIds.has(s.exerciseId) && text(s.date, 100) && Number.isFinite(Date.parse(s.date)) && Array.isArray(s.sets), "Invalid session association.");
     assert(s.completedAt === null || (text(s.completedAt, 100) && Number.isFinite(Date.parse(s.completedAt))), "Invalid completion date.");
     assert(s.targetSets === undefined || (Number.isInteger(s.targetSets) && bounds(s.targetSets, 1, 20)), "Invalid session target.");
+    assert(s.trainingDate === undefined || (text(s.trainingDate, 10) && /^\d{4}-\d{2}-\d{2}$/.test(s.trainingDate) && Number.isFinite(Date.parse(s.trainingDate)) && new Date(s.trainingDate).toISOString().slice(0, 10) === s.trainingDate), "Invalid training date.");
     assert(s.difficulty === undefined || (Number.isInteger(s.difficulty) && bounds(s.difficulty, 1, 10)), "Invalid workout difficulty.");
     if (s.nextExercise !== undefined) {
       const next = s.nextExercise;
@@ -71,10 +122,13 @@ export function validate(data) {
       allSetIds.add(set.id);
       assert(Number.isInteger(set.target) && bounds(set.target, 1, 100) && bounds(set.load, 0, 1000) && bounds(set.duration, 0, 86400000) && bounds(set.rest, 0, 1800) && Array.isArray(set.reps) && set.reps.length <= 1000 && typeof set.finished === "boolean", "Invalid set data.");
       assert(set.restTaken === undefined || bounds(set.restTaken, 0, 86400), "Invalid recorded rest.");
+      assert(set.effort === undefined || (Number.isInteger(set.effort) && bounds(set.effort, 1, 10)), "Invalid set effort.");
       let previous = -1;
       for (const rep of set.reps) {
         assert(safeId(rep.id) && !allRepIds.has(rep.id) && bounds(rep.at, 0, 86400000) && rep.at >= previous && bounds(rep.duration, 0, 86400000) && ["motion", "manual", "correction"].includes(rep.source), "Invalid rep events.");
         assert(rep.at <= set.duration, "Rep timestamp exceeds set duration.");
+        assert(rep.load === undefined || bounds(rep.load, 0, 1000), "Invalid rep load.");
+        assert(rep.positions === undefined || positions(rep.positions), "Invalid rep positions.");
         allRepIds.add(rep.id); previous = rep.at;
       }
       if (set.coach !== undefined && set.coach !== null) {
@@ -105,13 +159,15 @@ export function validate(data) {
     const a = data.active, session = data.sessions.find(s => s.id === a.sessionId);
     assert(session && !session.completedAt && ["tracking", "paused", "rest", "ready"].includes(a.phase), "Invalid active session.");
     assert(bounds(a.elapsed, 0, 86400000) && bounds(a.restRemaining, 0, 1800) && bounds(a.load, 0, 1000) && bounds(a.increment, 0.25, 100) && bounds(a.rest, 0, 1800) && Number.isInteger(a.target) && bounds(a.target, 1, 100), "Invalid active workout.");
-    assert(Number.isInteger(a.setIndex) && a.setIndex >= 0 && a.setIndex < session.sets.length, "Invalid active set.");
+    assert(Number.isInteger(a.setIndex) && a.setIndex >= 0 && a.setIndex <= session.sets.length, "Invalid active set.");
     assert(["tracking", "paused", "rest", "ready"].includes(a.resumePhase) && typeof a.blocked === "boolean", "Invalid recovery state.");
     assert(a.plannedSets === undefined || (Number.isInteger(a.plannedSets) && bounds(a.plannedSets, 1, 20)), "Invalid planned set count.");
     assert(a.mode === undefined || ["auto", "manual"].includes(a.mode), "Invalid active input mode.");
     assert(a.manualPhase === undefined || ["up", "down"].includes(a.manualPhase), "Invalid manual stroke.");
     assert(a.idleMs === undefined || bounds(a.idleMs, 0, 86400000), "Invalid inactivity timer.");
     assert(a.orientationStop === undefined || typeof a.orientationStop === "boolean", "Invalid orientation recovery state.");
+    assert(a.positions === undefined || positions(a.positions), "Invalid active positions.");
+    assert(a.restPaused === undefined || typeof a.restPaused === "boolean", "Invalid rest timer state.");
   }
   return data;
 }
@@ -122,13 +178,7 @@ export function load() {
   if (!raw) return { data: defaults(), error: null, damaged: false };
   try {
     const data = migrate(validate(JSON.parse(raw)));
-    if (data.active) {
-      if (["tracking", "rest", "ready"].includes(data.active.phase)) {
-        data.active.resumePhase = data.active.phase;
-        data.active.phase = "paused";
-      }
-      data.active.blocked = true;
-    }
+    recoverActive(data);
     return { data, error: null, damaged: false };
   } catch {
     return { data: defaults(), error: "Saved data could not be read. It has been preserved. Export the original file before replacing it.", damaged: true, raw };
@@ -136,28 +186,61 @@ export function load() {
 }
 export function merge(current, incoming) {
   const out = structuredClone(current);
+  const stable = value => JSON.stringify(value, function(key, item) {
+    if (item && typeof item === "object" && !Array.isArray(item)) return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)));
+    return item;
+  });
+  const same = (a, b) => stable(a) === stable(b);
+  const withoutId = ({ id, ...record }) => record;
   const exerciseMap = new Map();
   for (const e of incoming.exercises) {
-    const existing = out.exercises.find(x => x.id === e.id);
-    if (existing && JSON.stringify(existing) === JSON.stringify(e)) { exerciseMap.set(e.id, e.id); continue; }
-    const id = existing ? uid() : e.id;
+    const matching = out.exercises.find(x => same(withoutId(x), withoutId(e)));
+    if (matching) { exerciseMap.set(e.id, matching.id); continue; }
+    const id = out.exercises.some(x => x.id === e.id) ? uid() : e.id;
     out.exercises.push({ ...e, id }); exerciseMap.set(e.id, id);
   }
+  const canonicalSession = s => ({
+    ...withoutId(s),
+    sets: s.sets.filter(set => set.reps.length).map(set => ({
+      ...withoutId(set), finished: true,
+      reps: set.reps.map(withoutId),
+      coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(withoutId) } : undefined
+    }))
+  });
+  const setIds = new Set(out.sessions.flatMap(s => s.sets.map(set => set.id)));
+  const repIds = new Set(out.sessions.flatMap(s => s.sets.flatMap(set => set.reps.map(rep => rep.id))));
+  const adviceIds = new Set(out.sessions.flatMap(s => s.sets.flatMap(set => set.coach?.suggestions.map(a => a.id) || [])));
+  const unique = (id, used) => { const next = used.has(id) ? uid() : id; used.add(next); return next; };
   for (const s of incoming.sessions) {
-    const existing = out.sessions.find(x => x.id === s.id);
-    if (existing && JSON.stringify(existing) === JSON.stringify(s) && exerciseMap.get(s.exerciseId) === s.exerciseId) continue;
-    out.sessions.push({ ...s, id: uid(), exerciseId: exerciseMap.get(s.exerciseId), completedAt: s.completedAt || s.date,
-      sets: s.sets.map(set => ({ ...set, id: uid(), finished: true,
-        coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, id: uid(), exerciseId: exerciseMap.get(x.exerciseId) })) } : undefined,
-        reps: set.reps.map(r => ({ ...r, id: uid() })) })) });
+    const mapped = {
+      ...s, exerciseId: exerciseMap.get(s.exerciseId), completedAt: s.completedAt || s.date,
+      nextExercise: s.nextExercise ? { ...s.nextExercise, exerciseId: exerciseMap.get(s.nextExercise.exerciseId) } : undefined,
+      sets: s.sets.filter(set => set.reps.length).map(set => ({
+        ...set, finished: true,
+        coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, exerciseId: exerciseMap.get(x.exerciseId) })) } : undefined
+      }))
+    };
+    if (out.sessions.some(x => same(canonicalSession(x), canonicalSession(mapped)))) continue;
+    out.sessions.push({
+      ...mapped, id: out.sessions.some(x => x.id === s.id) ? uid() : s.id,
+      sets: mapped.sets.map(set => ({
+        ...set, id: unique(set.id, setIds),
+        reps: set.reps.map(r => ({ ...r, id: unique(r.id, repIds) })),
+        coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, id: unique(x.id, adviceIds) })) } : undefined
+      }))
+    });
   }
   for (const m of incoming.conversation) if (!out.conversation.some(x => x.date === m.date && x.content === m.content && x.role === m.role)) out.conversation.push(m);
-  out.plan.push(...incoming.plan.map(i => ({ ...i, exerciseId: exerciseMap.get(i.exerciseId) })));
+  for (const item of incoming.plan) {
+    const mapped = { ...item, exerciseId: exerciseMap.get(item.exerciseId) };
+    if (!out.plan.some(i => same(i, mapped))) out.plan.push(mapped);
+  }
   return migrate(validate(out));
 }
 export function recap(set) {
   const count = set.reps.length;
   const durations = set.reps.filter(r => r.source === "motion" && r.duration > 0).map(r => r.duration);
   const cadence = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length / 1000 : null;
-  return `${count}/${set.target} reps at ${set.load} kg. ${count >= set.target ? "Target reached." : `${set.target - count} reps short of target.`}${cadence ? ` Approx. ${cadence.toFixed(1)}s per detected rep.` : ""}`;
+  const loads = [...new Set(set.reps.map(r => r.load ?? set.load))];
+  return `${count}/${set.target} reps at ${loads.length > 1 ? `${Math.min(...loads)}-${Math.max(...loads)}` : loads[0] ?? set.load} kg. ${count >= set.target ? "Target reached." : `${set.target - count} reps short of target.`}${cadence ? ` Approx. ${cadence.toFixed(1)}s per detected rep.` : ""}`;
 }

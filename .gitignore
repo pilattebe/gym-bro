@@ -2,6 +2,6 @@
 .cache/
 __pycache__/
 *.pyc
-tests/overview-*.png
-tests/live-*.png
+tests/*-chromium.png
+tests/*-webkit.png
 _site/

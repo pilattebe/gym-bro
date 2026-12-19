@@ -25,6 +25,8 @@ jobs:
         uses: actions/checkout@v6
       - name: Configure Pages
         uses: actions/configure-pages@v5
+      - name: Check packaging
+        run: python3 tests/test_build.py
       - name: Build static app
         run: python3 tools/build_site.py
       - name: Upload app assets

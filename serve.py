@@ -13,7 +13,7 @@ parser.add_argument("--key", type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 class Handler(SimpleHTTPRequestHandler):
-    allowed = {"/", "/index.html", "/app.js", "/store.js", "/detector.js", "/audio.js",
+    allowed = {"/", "/index.html", "/app.js", "/store.js", "/persistence.js", "/detector.js", "/audio.js",
                "/coach.js", "/catalog.js", "/model-worker.js", "/styles.css", "/sw.js",
                "/manifest.webmanifest", "/icon.svg", "/icon-192.png",
                "/icon-512.png", "/icon-maskable.png"}
