@@ -1,0 +1,14 @@
+node_modules
+dist
+_site
+.tools
+.worktrees
+test-results
+playwright-report
+legacy
+package-lock.json
+pnpm-lock.yaml
+draft.htm
+coach-improvements.md
+assisted-exercise-improvements.md
+*.png

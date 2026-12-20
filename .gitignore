@@ -5,3 +5,8 @@ __pycache__/
 tests/*-chromium.png
 tests/*-webkit.png
 _site/
+.tools/
+node_modules/
+dist/
+test-results/
+playwright-report/

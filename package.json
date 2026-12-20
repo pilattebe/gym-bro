@@ -1,0 +1,45 @@
+{
+  "name": "gym-bro",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=24.24.0 <25",
+    "pnpm": ">=10.32.1 <11"
+  },
+  "scripts": {
+    "dev": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts dev",
+    "build": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts build",
+    "preview": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts preview",
+    "typecheck": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts typecheck",
+    "lint": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts lint",
+    "format": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts format",
+    "format:check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts format:check",
+    "test": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts test",
+    "test:ui": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts test --ui",
+    "test:install": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts browser-install",
+    "check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts check"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "0.2.84",
+    "@solidjs/signals": "2.0.5",
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@eslint/js": "^10.0.0",
+    "@playwright/test": "1.66.1",
+    "@solidjs/babel-plugin": "2.0.4",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.0.0",
+    "globals": "^17.0.0",
+    "prettier": "^3.7.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.50.0",
+    "vite": "8.4.4"
+  }
+}

@@ -23,18 +23,22 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v6
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up Node
+        uses: actions/setup-node@v6
         with:
-          python-version: "3.13"
+          node-version-file: .node-version
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
       - name: Install test runner and browsers
         run: |
-          python -m pip install uv
-          uv run --with 'playwright>=1.57,<2' python -m playwright install --with-deps chromium webkit
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm test:install --with-deps chromium webkit
+      - name: Check types and lint
+        run: pnpm typecheck && pnpm lint && pnpm format:check
+      - name: Build static app
+        run: pnpm build
       - name: Check mobile browser regressions
-        run: uv run tests/test_app.py -q
-      - name: Check packaging
-        run: python tests/test_build.py -q
+        run: pnpm test
   deploy:
     needs: checks
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -47,14 +51,18 @@ jobs:
         uses: actions/checkout@v6
       - name: Configure Pages
         uses: actions/configure-pages@v5
-      - name: Check packaging
-        run: python3 tests/test_build.py
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
       - name: Build static app
-        run: python3 tools/build_site.py
+        run: pnpm install --frozen-lockfile --ignore-scripts && pnpm build
       - name: Upload app assets
         uses: actions/upload-pages-artifact@v4
         with:
-          path: _site
+          path: dist
       - name: Deploy to Pages
         id: deployment
         uses: actions/deploy-pages@v4
