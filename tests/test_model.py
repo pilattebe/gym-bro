@@ -47,6 +47,8 @@ class RealModelTests(unittest.TestCase):
             str(ROOT / ".tools/model-browser-profile"),
             headless=True, args=["--enable-unsafe-webgpu", "--use-angle=metal", "--mute-audio"], **phone,
         )
+        for page in cls.context.pages:
+            page.close()
         cls.context.add_init_script(SILENT_AUDIO_INIT)
         cls.page = cls.context.new_page()
         cls.requests = []
@@ -58,6 +60,9 @@ class RealModelTests(unittest.TestCase):
           if(!location.hash.includes('auto-coach'))Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});
         """)
         cls.page.goto(URL)
+        expect(cls.page.locator("#main")).to_be_visible()
+        cls.page.wait_for_function("document.querySelector('#save-status')?.textContent === 'Saved on device'")
+        cls.page.evaluate("navigator.serviceWorker.ready")
         cls.page.evaluate("""async()=>{
           for(const registration of await navigator.serviceWorker.getRegistrations())await registration.unregister();
           for(const key of await caches.keys())if(key.startsWith('gym-bro-shell-'))await caches.delete(key);
