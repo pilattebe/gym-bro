@@ -4,6 +4,7 @@
 # ///
 """Browser integration tests. Synthetic sensors are not hardware certification."""
 import json
+import os
 import re
 from pathlib import Path
 import subprocess
@@ -15,7 +16,8 @@ from urllib.request import urlopen
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
-URL = "http://127.0.0.1:8765"
+PORT = int(os.environ.get("GYM_BRO_TEST_PORT", "8765"))
+URL = f"http://127.0.0.1:{PORT}"
 KEY = "gym-bro-v1"
 PHONE_VIEWPORTS = [(402, 681, 0, 0, 0), (402, 874, 62, 34, 0), (756, 352, 0, 0, 0), (874, 402, 0, 21, 62)]
 SILENT_AUDIO_INIT = """
@@ -908,6 +910,82 @@ class BrowserTests(unittest.TestCase):
         self.navigate("History")
         self.page.locator(".session-row").click()
         expect(self.page.locator(".session-dialog")).to_contain_text("Difficulty: 10/10")
+
+    def test_finish_dialog_actions_align_and_fit_mobile_safe_areas(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        form = self.page.locator("#finish-workout-form")
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            form.locator(".dialog-actions").scroll_into_view_if_needed()
+            cancel = form.get_by_role("button", name="Cancel", exact=True).bounding_box()
+            finish = form.get_by_role("button", name="Finish workout", exact=True).bounding_box()
+            discard = form.get_by_role("button", name="Discard workout", exact=True).bounding_box()
+            actions = form.locator(".dialog-actions").bounding_box()
+            self.assertAlmostEqual(cancel["y"], finish["y"], delta=1)
+            self.assertAlmostEqual(cancel["width"], finish["width"], delta=1)
+            self.assertAlmostEqual(cancel["height"], finish["height"], delta=1)
+            self.assertAlmostEqual(discard["width"], actions["width"], delta=1)
+            for box in [cancel, finish, discard]:
+                self.assertGreaterEqual(box["height"], 44)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side + 1)
+                self.assertGreaterEqual(box["y"], top)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        self.phone_viewport(*PHONE_VIEWPORTS[0])
+        self.page.locator("dialog").screenshot(path=str(ROOT / f"tests/finish-dialog-{self.browser_name}.png"))
+        form.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertIsNotNone(self.state()["active"])
+        self.finish()
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            buttons = self.page.locator("dialog .next-exercise > .button")
+            self.assertEqual(buttons.count(), 2)
+            buttons.last.scroll_into_view_if_needed()
+            first, last = [buttons.nth(i).bounding_box() for i in range(2)]
+            self.assertAlmostEqual(first["x"], last["x"], delta=1)
+            self.assertAlmostEqual(first["width"], last["width"], delta=1)
+            for box in [first, last]:
+                self.assertGreaterEqual(box["height"], 44)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side + 1)
+                self.assertGreaterEqual(box["y"], top)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+
+    def test_mobile_editor_actions_and_long_dialog_titles_do_not_overflow(self):
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Edit Seated Row", exact=True).click()
+        for viewport in PHONE_VIEWPORTS:
+            self.phone_viewport(*viewport)
+            self.page.locator("dialog .dialog-actions").scroll_into_view_if_needed()
+            archive = self.page.get_by_role("button", name="Archive exercise", exact=True).bounding_box()
+            save = self.page.get_by_role("button", name="Save exercise", exact=True).bounding_box()
+            self.assertAlmostEqual(archive["x"], save["x"], delta=1)
+            self.assertAlmostEqual(archive["width"], save["width"], delta=1)
+            self.assertGreaterEqual(archive["height"], 44)
+            self.assertGreaterEqual(save["height"], 44)
+        name = "X" * 100
+        self.page.get_by_label("Exercise name", exact=True).fill(name)
+        self.page.get_by_role("button", name="Save exercise", exact=True).click()
+        self.state()
+        self.navigate("Overview")
+        self.page.get_by_role("button", name="Start a workout", exact=True).click()
+        self.page.get_by_role("button", name=f"Start {name}", exact=True).click()
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            self.page.locator(".dialog-heading").scroll_into_view_if_needed()
+            close = self.page.get_by_role("button", name="Close dialog", exact=True).bounding_box()
+            self.assertGreaterEqual(close["width"], 44)
+            self.assertGreaterEqual(close["x"], side)
+            self.assertLessEqual(close["x"] + close["width"], width - side + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        self.assertIsNone(self.state()["active"])
 
     def test_discard_current_and_saved_workout_preserves_library_and_history(self):
         self.start(manual=True)
@@ -1987,9 +2065,11 @@ class WebKitTests(BrowserTests):
     browser_name = "webkit"
 
 if __name__ == "__main__":
-    server = subprocess.Popen([sys.executable, str(ROOT / "serve.py"), "--port", "8765"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([sys.executable, str(ROOT / "serve.py"), "--port", str(PORT)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(50):
+            if server.poll() is not None:
+                raise RuntimeError("Test server exited; refusing to use an unrelated server")
             try:
                 with urlopen(URL, timeout=1) as response:
                     if response.status == 200:
@@ -1998,6 +2078,10 @@ if __name__ == "__main__":
                 time.sleep(0.1)
         else:
             raise RuntimeError("Test server failed to start")
+        for asset in ["app.js", "styles.css", "store.js", "coach.js"]:
+            with urlopen(f"{URL}/{asset}", timeout=5) as response:
+                if response.read() != (ROOT / asset).read_bytes():
+                    raise RuntimeError(f"Test server is not serving this worktree's {asset}")
         unittest.main(verbosity=2)
     finally:
         server.terminate()

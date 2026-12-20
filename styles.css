@@ -50,3 +50,25 @@ dialog{border:1px solid #e0e7d7;border-radius:18px;padding:27px;max-width:570px;
   .live-bottom{grid-column:2;grid-row:7;gap:4px}
   .live-bottom .text-button{font-size:9px}
 }
+@media(max-width:800px),(pointer:coarse){
+  .dialog-actions:not(:has(>.icon-button)){
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    align-items:stretch;
+    gap:10px;
+  }
+  .dialog-actions:not(:has(>.icon-button))>button{
+    width:100%;
+    min-width:0;
+    min-height:44px;
+    margin:0;
+    white-space:normal;
+    overflow-wrap:anywhere;
+  }
+  .dialog-actions>.text-button{grid-column:1/-1}
+  .dialog-actions:not(:has(>.button~.button))>.button{grid-column:1/-1}
+  .dialog-heading h2,.library-row strong{min-width:0;overflow-wrap:anywhere}
+  .dialog-heading>.icon-button{flex-shrink:0}
+  .next-exercise>.button{width:100%;min-height:44px;margin:6px 0 0;overflow-wrap:anywhere}
+  .session-dialog>[data-action="discard-workout"]{width:100%;min-height:44px}
+}
