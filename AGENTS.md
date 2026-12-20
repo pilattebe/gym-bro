@@ -52,6 +52,11 @@ safe for existing users and concurrent developers.
 - Compare progress only within one exercise at matching loads, targets, and
   per-rep machine settings; do not aggregate different machines into a strength
   trend.
+- Keep separately dated coach sessions separate. Resolve conversational
+  references through typed local tools and stable proposal identities; ask when
+  ambiguous. Never silently queue a session or alter an accepted workout.
+- Keep proposal cards with their originating reply. Plan primary movements
+  before accessories, respect requested machines, and preserve saved settings.
 
 - Preserve compatibility with the existing `gym-bro` IndexedDB database and
   version-1 `gym-bro-v1` backups.

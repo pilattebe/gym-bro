@@ -79,6 +79,8 @@ export interface CoachResult {
   setup?: ExerciseSetup;
   action?: "hold" | "increase" | "decrease";
   savedData?: boolean;
+  selection?:
+    { type: "existing"; proposalId: string } | { type: "suggested"; suggestionIndex: number };
 }
 export interface SetCoaching {
   status: AdviceStatus;

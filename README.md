@@ -139,6 +139,16 @@ weekdays, and ISO dates. Corrections retain the previously requested date.
 Model choices are limited to matching available exercises; invalid choices use
 a saved-data plan instead. Accepting a plan queues its name and date without
 starting training.
+The coach has typed local tools for planning separate sessions, selecting a
+proposed session, and listing the queue. "Arms on Monday and legs on Friday"
+creates two independent proposals; "Add the Monday one first" selects the
+matching proposal and asks for confirmation. Ambiguous references ask for a
+date or muscle group instead of guessing. These tools are on-device and do
+not connect to an external MCP server.
+
+Plans include available primary movements before accessories, avoid redundant
+machine variants, and preserve saved numeric preferences. Proposal cards stay
+with the reply that created them, with separate controls and recorded decisions.
 The optional model can enhance unanswered advice without blocking tracking.
 WebLLM 0.2.84 uses Qwen2.5-0.5B locally, prefers worker WebGPU, and falls back to
 foreground WebGPU. It selects float16 or float32 according to adapter support.

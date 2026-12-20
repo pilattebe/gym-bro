@@ -1220,6 +1220,25 @@ textarea {
   font-size: 12px;
   text-transform: capitalize;
 }
+.coach-plan-items {
+  padding-left: 1.4rem;
+  margin: 1rem 0;
+}
+.coach-plan-items li {
+  margin-bottom: 0.75rem;
+}
+.coach-plan-items li strong,
+.coach-plan-items li span {
+  display: block;
+}
+.coach-plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.coach-plan-status {
+  font-size: 0.875rem;
+}
 .suggestion p {
   font-size: 11px;
 }

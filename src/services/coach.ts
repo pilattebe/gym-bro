@@ -5,6 +5,8 @@ import { bounds, chronological, localDate, recap } from "../domain/store";
 import { parseCoachResult } from "../domain/validation";
 import { exerciseProgress } from "../domain/progress";
 import { sessionRequest } from "../domain/coach-request";
+import { coachToolCall } from "../domain/coach-tools";
+import { planExerciseIndices } from "../domain/session-policy";
 
 export const MODEL = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
 export const MODEL_F16 = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
@@ -852,7 +854,74 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
     kind: string | null = null,
   ): Promise<CoachResult | null> {
     data = { ...data, sessions: chronological(data.sessions) };
-    const request = sessionRequest(message, data, kind === "plan");
+    const tool = coachToolCall(message, data, kind === "plan");
+    if (tool?.tool === "clarify")
+      return { message: tool.message, suggestions: [], savedData: true };
+    if (tool?.tool === "select_session")
+      return {
+        message: `Review ${tool.name}${tool.date ? ` for ${tool.date}` : ""} before adding it. The other sessions will stay as proposed.`,
+        suggestions: [],
+        savedData: true,
+        selection: { type: "existing", proposalId: tool.proposalId },
+      };
+    if (tool?.tool === "list_sessions") {
+      const upcoming = data.gymSessions.filter((gym) => gym.state === "pending");
+      const active = data.gymSessions.find((gym) => gym.state === "active");
+      const proposed = data.conversation.flatMap((entry) =>
+        (entry.suggestions || []).filter(
+          (proposal) => proposal.type === "plan" && proposal.state === "pending",
+        ),
+      );
+      return {
+        message: [
+          active ? `Active: ${active.name}.` : "",
+          upcoming.length
+            ? `Queued: ${upcoming
+                .slice(0, 8)
+                .map(
+                  (gym) =>
+                    `${gym.name}${gym.plannedDate ? ` on ${gym.plannedDate}` : " (no date yet)"}`,
+                )
+                .join("; ")}.${upcoming.length > 8 ? ` ${upcoming.length - 8} more queued.` : ""}`
+            : "No sessions are queued yet.",
+          proposed.length
+            ? `${proposed.length} proposed ${proposed.length === 1 ? "session is" : "sessions are"} still awaiting acceptance.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        suggestions: [],
+        savedData: true,
+      };
+    }
+    if (
+      tool?.tool === "plan_sessions" &&
+      (tool.sessions.length > 1 || tool.confirm || tool.sessions[0]?.message !== message)
+    ) {
+      const answers: CoachResult[] = [];
+      for (const session of tool.sessions) {
+        const answer = await this.ask(session.message, data, "plan");
+        if (!answer) return null;
+        answers.push(answer);
+      }
+      const suggestions = answers.flatMap((answer) => answer.suggestions);
+      const plans = suggestions.filter((suggestion) => suggestion.type === "plan");
+      return {
+        message:
+          plans.length > 1
+            ? `${plans.length} separate sessions: ${plans.map((plan) => `${plan.name}${plan.plannedDate ? ` on ${plan.plannedDate}` : ""}`).join("; ")}. You can add each session independently.`
+            : answers.map((answer) => answer.message).join("\n"),
+        suggestions,
+        savedData: answers.every((answer) => answer.savedData),
+        ...(tool.confirm && plans.length === 1
+          ? { selection: { type: "suggested" as const, suggestionIndex: 0 } }
+          : {}),
+      };
+    }
+    const request =
+      tool?.tool === "plan_sessions"
+        ? (tool.sessions[0]?.request ?? null)
+        : sessionRequest(message, data, kind === "plan");
     if (/\b(what can i ask|what can you do)\b|^(?:help|hi|hello|hey)[.!? ]*$/i.test(message))
       return {
         message:
@@ -983,26 +1052,8 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
       : [];
     const balanced = plan && slots.length >= 2;
     const finish = (chosen: number[], savedData: boolean): CoachResult => {
-      const movements = new Set<string>();
-      const selected = [...new Set([...requested, ...chosen])]
-        .filter((index) => {
-          const name = exerciseAt(index).name.toLowerCase();
-          const movement = /chest press/.test(name)
-            ? "chest press"
-            : /shoulder press/.test(name)
-              ? "shoulder press"
-              : /pulldown|pull-up/.test(name)
-                ? "vertical pull"
-                : /seated row/.test(name)
-                  ? "row"
-                  : /leg curl/.test(name)
-                    ? "leg curl"
-                    : name;
-          if (movements.has(movement) && !requested.includes(index)) return false;
-          movements.add(movement);
-          return true;
-        })
-        .slice(0, Math.max(5, requested.length));
+      if (!request) throw new Error("A session request is required.");
+      const selected = planExerciseIndices(data, request, chosen);
       return checkSuggestions(
         {
           message: `${request?.name || "Session"}${request?.plannedDate ? ` for ${request.plannedDate}` : ""}: ${selected.map((index) => exerciseAt(index).name).join(", ")}. Review the exercises and saved settings below before accepting.`,
@@ -1028,18 +1079,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         data.exercises,
       );
     };
-    const fallback = () =>
-      finish(
-        balanced
-          ? [
-              ...slots.map((slot) => slot.indices[0]!),
-              ...indices.filter((index) =>
-                ["Arms & Bodyweight Assist", "Core"].includes(exerciseAt(index).group),
-              ),
-            ]
-          : indices,
-        true,
-      );
+    const fallback = () => finish([], true);
     if (!this.engine)
       return plan
         ? fallback()

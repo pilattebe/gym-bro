@@ -330,6 +330,7 @@ export function createCoachingController(
     });
     save();
     runtime.coachStatus = "Thinking on your device… Workout tracking continues.";
+    let confirmationId: string | undefined;
     const reply = document.querySelector<HTMLElement>("#live-coach-reply");
     if (reply) reply.textContent = runtime.coachStatus;
     if (runtime.page === "coach") render();
@@ -367,6 +368,11 @@ export function createCoachingController(
                 }
               : {}),
           }));
+        if (result.selection)
+          confirmationId =
+            result.selection.type === "existing"
+              ? result.selection.proposalId
+              : proposals[result.selection.suggestionIndex]?.id;
         const next = result.suggestions.find((s) => s.type === "exercise");
         if (source && next)
           source.nextExercise = {
@@ -405,6 +411,13 @@ export function createCoachingController(
       render();
       const messages = document.querySelector<HTMLElement>(".coach-content");
       if (messages) messages.scrollTop = messages.scrollHeight;
+    }
+    if (confirmationId && !runtime.pendingCoachMessage) {
+      const index = pendingProposals().findIndex(
+        (proposal) => proposal.id === confirmationId && proposal.type === "plan",
+      );
+      if (index >= 0) context().acceptSuggestion(index);
+      else notify("That plan has changed. Choose a current proposal before adding it.");
     }
     if (runtime.pendingCoachMessage) {
       const queued = runtime.pendingCoachMessage;
@@ -537,10 +550,14 @@ export function createCoachingController(
       );
     } else if (s.type === "plan") {
       confirmAction(
-        "Accept this session plan?",
+        `Add ${s.name || "this session"}${s.plannedDate ? ` on ${s.plannedDate}` : ""}?`,
         "This adds the proposed exercises to your upcoming sessions. It will not start a workout or change recorded sets. You can edit the session before starting.",
         "Accept plan",
         () => {
+          if (
+            !pendingProposals().some((proposal) => proposal.id === s.id && proposal.type === "plan")
+          )
+            return notify("That plan has already been handled. Choose a current proposal.");
           const gym = queueSessionPlan(s.items, s.name, s.plannedDate);
           gym.proposalId = s.id;
           if (runtime.data.planSession?.id === gym.id) runtime.data.planSession.proposalId = s.id;
@@ -550,7 +567,9 @@ export function createCoachingController(
             `Accepted session plan: ${s.items.map((i) => exercise(i.exerciseId)?.name || "Exercise").join(", ")}.`,
           );
           save(true);
-          runtime.page = "home";
+          runtime.page = pendingProposals().some((proposal) => proposal.type === "plan")
+            ? "coach"
+            : "home";
           render();
         },
       );

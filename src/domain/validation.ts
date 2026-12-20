@@ -283,6 +283,15 @@ export function parseCoachResult(value: unknown): CoachResult {
       setup: z.object(setup).optional(),
       action: z.enum(["hold", "increase", "decrease"]).optional(),
       savedData: z.boolean().optional(),
+      selection: z
+        .discriminatedUnion("type", [
+          z.object({ type: z.literal("existing"), proposalId: id }),
+          z.object({
+            type: z.literal("suggested"),
+            suggestionIndex: z.number().int().min(0).max(19),
+          }),
+        ])
+        .optional(),
     })
     .parse(value) as CoachResult;
 }

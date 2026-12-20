@@ -34,7 +34,7 @@ function matches(exercise: Exercise, focus: Focus): boolean {
     case "glutes":
       return exercise.group === "Legs & Glutes" && /glute|hip thrust|rotary hip/.test(name);
     case "arms":
-      return exercise.group === "Arms & Bodyweight Assist";
+      return exercise.group === "Arms & Bodyweight Assist" && !/pull-up/.test(name);
     case "core":
       return exercise.group === "Core";
     case "push":

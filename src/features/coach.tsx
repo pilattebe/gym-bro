@@ -1,20 +1,26 @@
 import type { JSX } from "@solidjs/web";
 import type { ViewContext } from "../ui/context";
+import { coachProposal } from "./coach-proposal";
 export function createCoachViews(context: () => ViewContext) {
   function coachPage(): JSX.Element {
+    const current = context();
     const {
       coach,
       coachStatus,
       data,
       escape,
-      exercise,
       heading,
       icon,
       nextExercisePanel,
       pendingProposals,
-      suggestedSets,
       todaySession,
-    } = context();
+    } = current;
+    const pending = pendingProposals();
+    const visible = data.conversation.slice(-30);
+    const visibleProposals = new Set(
+      visible.flatMap((entry) => (entry.suggestions || []).map((proposal) => proposal.id)),
+    );
+    const earlier = pending.filter((proposal) => !visibleProposals.has(proposal.id));
     return (
       <>
         {heading("COACH", "Workout coach", "Suggestions based on your saved workouts.")}
@@ -69,8 +75,19 @@ export function createCoachViews(context: () => ViewContext) {
               {nextExercisePanel(todaySession())}
               {"\n    "}
               <div class={"messages"}>
+                {earlier.length > 0 && (
+                  <section aria-label="Earlier proposals">
+                    {earlier.map((proposal) =>
+                      coachProposal(
+                        proposal,
+                        pending.findIndex((candidate) => candidate.id === proposal.id),
+                        current,
+                      ),
+                    )}
+                  </section>
+                )}
                 {data.conversation.length ? (
-                  data.conversation.slice(-30).map((m) => (
+                  visible.map((m) => (
                     <div class={"" + "message " + m.role}>
                       <span>
                         {m.role === "user"
@@ -82,6 +99,20 @@ export function createCoachViews(context: () => ViewContext) {
                               : "COACH"}
                       </span>
                       <p>{escape(m.content)}</p>
+                      {m.suggestions?.map((proposal) => {
+                        const index = pending.findIndex(
+                          (candidate) => candidate.id === proposal.id,
+                        );
+                        if (index >= 0)
+                          return proposal.type === "exercise" && todaySession()?.nextExercise
+                            ? ""
+                            : coachProposal(proposal, index, current);
+                        return proposal.type === "plan" ? (
+                          <p class="coach-plan-status">{`${proposal.name || "Session"}${proposal.plannedDate ? ` · ${proposal.plannedDate}` : ""} · ${proposal.state === "accepted" ? "Added to sessions" : "Declined"}`}</p>
+                        ) : (
+                          ""
+                        );
+                      })}
                     </div>
                   ))
                 ) : (
@@ -89,60 +120,13 @@ export function createCoachViews(context: () => ViewContext) {
                     <h3>{"Ask about your training"}</h3>
                     <p>
                       {
-                        "Ask about your progress, last set, or next exercise. Session plans can be edited before you start them."
+                        "Plan one or several sessions, choose a day, or review your progress. You can add plans separately and edit them before starting."
                       }
                     </p>
                   </div>
                 )}
               </div>
               {"\n    "}
-              {pendingProposals().map((s, i) =>
-                s.type === "exercise" && todaySession()?.nextExercise ? (
-                  ""
-                ) : (
-                  <div class={"suggestion"}>
-                    <strong>
-                      {s.type === "plan"
-                        ? s.name || "Proposed session"
-                        : s.type === "exercise"
-                          ? "Next exercise"
-                          : `${s.type} suggestion`}
-                    </strong>
-                    {s.type === "plan" && s.plannedDate ? (
-                      <p>{`Planned for ${s.plannedDate}`}</p>
-                    ) : (
-                      ""
-                    )}
-                    <p>
-                      {s.type === "plan"
-                        ? s.items
-                            .map(
-                              (item) =>
-                                `${escape(exercise(item.exerciseId)?.name)}: ${item.sets} × ${item.target} at ${item.load} kg, ${item.rest}s rest`,
-                            )
-                            .map((item, index) => (
-                              <>
-                                {index && <br />}
-                                {item}
-                              </>
-                            ))
-                        : s.type === "exercise"
-                          ? `${escape(exercise(s.exerciseId)?.name)} · ${suggestedSets(data, s.exerciseId)} sets × ${exercise(s.exerciseId)?.target} reps · ${exercise(s.exerciseId)?.load} kg. ${escape(s.reason)}`
-                          : `${escape(exercise(s.exerciseId)?.name)}: ${s.value}${s.type === "load" ? " kg" : s.type === "rest" ? "s" : " reps"}. ${escape(s.reason)}`}
-                    </p>
-                    <button class={"button small"} data-action={"accept-suggestion"} data-index={i}>
-                      {s.type === "exercise" ? "Set up exercise" : "Accept suggestion"}
-                    </button>
-                    <button
-                      class={"button secondary small"}
-                      data-action={"decline-suggestion"}
-                      data-index={i}
-                    >
-                      {"Decline suggestion"}
-                    </button>
-                  </div>
-                ),
-              )}
               {"\n    "}
             </div>
             <form id={"coach-form"} class={"coach-input"}>
@@ -173,13 +157,13 @@ export function createCoachViews(context: () => ViewContext) {
           <aside>
             <section class={"panel context-panel"}>
               <span class={"eyebrow"}>{"YOUR DATA"}</span>
-              <h3>{"Workout history"}</h3>
+              <h3>{"Your sessions"}</h3>
               <p>
                 {data.exercises.length}
                 {" exercises in your library"}
                 <br />
-                {data.sessions.filter((s) => s.completedAt).length}
-                {" completed sessions"}
+                {data.gymSessions.filter((session) => session.state === "pending").length}
+                {" queued sessions"}
               </p>
               <div class={"context-divider"}></div>
               <p>{"The coach uses recorded sets, loads, targets, and approximate rep cadence."}</p>
