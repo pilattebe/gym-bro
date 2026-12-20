@@ -36,7 +36,7 @@ export function defaults() {
   return {
     version: 1,
     catalogVersion: 2, exercises: structuredClone(BASE_EXERCISES).map(e => ({ ...e, archived: false, notes: "", positions: [{ id: "seat", label: "Seat", value: "" }] })),
-    sessions: [], active: null, conversation: [], plan: [],
+    sessions: [], active: null, conversation: [], plan: [], planSession: null,
     settings: { muted: false, volume: 0.6, tones: true, speech: true, background: false, mode: "auto", inactivity: 3, sensitivity: 1.25, voice: false, spokenVoice: "", coachAutoLoad: true,
       events: { start: true, set: true, rest: true, target: true, coach: true }, instructions: "", goals: "Build strength and train consistently." }
   };
@@ -67,6 +67,13 @@ export function migrate(data) {
       rep.positions ??= [];
     }
     if (s.id !== data.active?.sessionId) s.sets = s.sets.filter(set => set.reps.length);
+  }
+  data.planSession ??= data.plan.length ? { id: uid(), completedAt: null } : null;
+  for (const item of data.plan) {
+    item.id ??= uid(); item.state ??= "pending";
+    if (item.state === "active" && !data.sessions.some(s => s.id === data.active?.sessionId && s.planId === data.planSession?.id && s.planItemId === item.id)) {
+      item.state = data.sessions.some(s => s.completedAt && s.sets.length && s.planId === data.planSession?.id && s.planItemId === item.id) ? "completed" : "pending";
+    }
   }
   if (data.active) {
     data.active.mode ??= "auto";
@@ -103,12 +110,15 @@ export function validate(data) {
   assert(Array.isArray(data.sessions) && data.sessions.length <= 10000 && ids(data.sessions), "Invalid sessions.");
   const exerciseIds = new Set(data.exercises.map(e => e.id));
   assert(Array.isArray(data.plan) && data.plan.length <= 20 && data.plan.every(i => exerciseIds.has(i.exerciseId) && Number.isInteger(i.sets) && bounds(i.sets, 1, 20) && Number.isInteger(i.target) && bounds(i.target, 1, 100) && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800)), "Invalid workout plan.");
+  assert(ids(data.plan.filter(i => i.id !== undefined)) && data.plan.every(i => (i.id === undefined || safeId(i.id)) && (i.state === undefined || ["pending", "active", "completed", "skipped"].includes(i.state))), "Invalid planned exercise state.");
+  assert(data.planSession == null || (safeId(data.planSession.id) && (data.planSession.completedAt === null || Number.isFinite(Date.parse(data.planSession.completedAt)))), "Invalid accepted plan identity.");
   const allSetIds = new Set();
   const allRepIds = new Set();
   for (const s of data.sessions) {
     assert(safeId(s.id) && exerciseIds.has(s.exerciseId) && text(s.date, 100) && Number.isFinite(Date.parse(s.date)) && Array.isArray(s.sets), "Invalid session association.");
     assert(s.completedAt === null || (text(s.completedAt, 100) && Number.isFinite(Date.parse(s.completedAt))), "Invalid completion date.");
     assert(s.targetSets === undefined || (Number.isInteger(s.targetSets) && bounds(s.targetSets, 1, 20)), "Invalid session target.");
+    assert((s.planId === undefined && s.planItemId === undefined) || (safeId(s.planId) && safeId(s.planItemId)), "Invalid exercise plan association.");
     assert(s.trainingDate === undefined || (text(s.trainingDate, 10) && /^\d{4}-\d{2}-\d{2}$/.test(s.trainingDate) && Number.isFinite(Date.parse(s.trainingDate)) && new Date(s.trainingDate).toISOString().slice(0, 10) === s.trainingDate), "Invalid training date.");
     assert(s.difficulty === undefined || (Number.isInteger(s.difficulty) && bounds(s.difficulty, 1, 10)), "Invalid workout difficulty.");
     if (s.nextExercise !== undefined) {
@@ -231,9 +241,9 @@ export function merge(current, incoming) {
     });
   }
   for (const m of incoming.conversation) if (!out.conversation.some(x => x.date === m.date && x.content === m.content && x.role === m.role)) out.conversation.push(m);
-  for (const item of incoming.plan) {
-    const mapped = { ...item, exerciseId: exerciseMap.get(item.exerciseId) };
-    if (!out.plan.some(i => same(i, mapped))) out.plan.push(mapped);
+  if (!out.planSession && !out.plan.length) {
+    out.plan = incoming.plan.map(item => ({ ...item, exerciseId: exerciseMap.get(item.exerciseId) }));
+    out.planSession = structuredClone(incoming.planSession || null);
   }
   return migrate(validate(out));
 }

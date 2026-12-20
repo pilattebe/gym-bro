@@ -163,6 +163,27 @@ function stats() {
   const hit = sets.length ? Math.round(sets.filter(s => s.reps.length >= s.target).length / sets.length * 100) : 0;
   return `<div class="stats"><article><span>THIS WEEK ${icon("clock")}</span><strong>${week}<small> sessions</small></strong><p>${week ? "Keep showing up." : "A fresh start awaits."}</p></article><article><span>TOTAL REPS ${icon("bar")}</span><strong>${reps}<small> reps</small></strong><p>Every one is progress.</p></article><article><span>TARGET CONSISTENCY ${icon("check")}</span><strong>${hit}<small>%</small></strong><p>${sets.length ? `${sets.length} recorded sets` : "Your story starts here."}</p></article></div>`;
 }
+function planPanel() {
+  if (!data.planSession && !data.plan.length) return "";
+  const finished = !!data.planSession?.completedAt;
+  const completed = data.plan.filter(i => i.state === "completed").length;
+  return `<section class="panel plan-panel"><div class="section-heading"><h2>${finished ? "Session plan complete" : "Your accepted plan"}</h2><span class="badge">${completed}/${data.plan.length} DONE</span></div>${data.plan.map((i, n) => `<div class="plan-row" data-plan-item="${i.id}"><span class="number">${String(n + 1).padStart(2, "0")}</span><div><strong>${escape(exercise(i.exerciseId)?.name)}</strong><p>${i.sets} sets · ${i.target} reps · ${i.load} kg · ${i.rest}s rest</p></div>${!finished && (i.state || "pending") === "pending" ? `<button class="button small" data-action="plan-start" data-index="${n}" ${exercise(i.exerciseId)?.archived ? "disabled" : ""}>Set up ${icon("arrow")}</button>` : i.state === "active" && data.active ? '<button class="button small" data-action="resume-view">Return to workout</button>' : `<span class="badge">${escape(i.state || "pending")}</span>`}</div>`).join("")}${!finished ? `<p>Finishing this plan marks any remaining exercises as skipped. You can still choose exercises yourself.</p><button class="button secondary small" data-action="finish-plan">Finish session plan</button>` : ""}</section>`;
+}
+function updatePlanItem(s, state) {
+  if (!s || !data.planSession || s.planId !== data.planSession.id) return;
+  const item = data.plan.find(i => i.id === s.planItemId && i.exerciseId === s.exerciseId);
+  if (item) item.state = data.planSession.completedAt && state === "pending" ? "skipped" : state;
+}
+function finishPlan() {
+  if (!data.planSession || data.planSession.completedAt) return;
+  if (data.active) return notify("Finish your current exercise before finishing the session plan.");
+  confirmAction("Finish this session plan?", "Completed exercises remain saved. All remaining planned exercises will be marked skipped; this does not delete history or start training.", "Finish plan", async () => {
+    for (const item of data.plan) if (item.state === "pending" || item.state === "active") item.state = "skipped";
+    data.planSession.completedAt = new Date().toISOString();
+    data.conversation.push({ role: "user", date: data.planSession.completedAt, content: `Finished accepted session plan: ${data.plan.filter(i => i.state === "completed").length} completed, ${data.plan.filter(i => i.state === "skipped").length} skipped.` });
+    await save(true); render();
+  });
+}
 function home() {
   const recent = data.sessions.filter(s => s.completedAt).slice(-3).reverse();
   return `${heading("LET'S PUT IN THE WORK", "Make every rep count<span class=\"lime-dot\">.</span>", "Your training, without the noise. Ready when you are.", `<span class="date-label">${fullDate(new Date())}</span>`)}
@@ -170,7 +191,7 @@ function home() {
       <div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="orbit orbit-three"></div><div class="art-label">FOCUS ON<br><b>THE NEXT REP.</b></div><div class="art-counter">01<span>/ ONE REP AT A TIME</span></div><span class="art-plus">+</span></div></section>
     ${stats()}
     ${nextExercisePanel(todaySession())}
-    ${data.plan.length ? `<section class="panel plan-panel"><div class="section-heading"><h2>Your accepted plan</h2><span class="badge">YOUR CALL</span></div>${data.plan.map((i, n) => `<div class="plan-row"><span class="number">${String(n + 1).padStart(2, "0")}</span><div><strong>${escape(exercise(i.exerciseId)?.name)}</strong><p>${i.sets} sets · ${i.target} reps · ${i.load} kg · ${i.rest}s rest</p></div><button class="button small" data-action="plan-start" data-index="${n}">Set up ${icon("arrow")}</button></div>`).join("")}</section>` : ""}
+    ${planPanel()}
     <div class="section-heading"><div><h2>Your exercise library</h2><p>A familiar starting point. Make it your own.</p></div><button class="text-button" data-page="exercises">View all ${icon("arrow")}</button></div>
     <div class="exercise-grid">${availableExercises().slice(0, 4).map(exerciseCard).join("") || empty("Your next chapter", "Add an exercise to start training.", '<button class="button" data-action="add-exercise">Add exercise</button>')}</div>
     <div class="dashboard-bottom"><section class="panel"><div class="section-heading"><h2>Recent activity</h2><button class="text-button" data-page="history">History ${icon("arrow")}</button></div>${recent.length ? recent.map(sessionRow).join("") : `<div class="empty-activity">${icon("history")}<div><strong>A clean slate. A stronger start.</strong><p>Your completed workouts will appear here.</p></div></div>`}</section>
@@ -330,7 +351,9 @@ function setup(id, planIndex = null) {
   if (data.active) { notify("Finish your current workout before starting another."); page = "live"; render(); return; }
   const e = exercise(id); if (!e) return;
   if (e.archived) return notify("Restore this exercise before starting it.");
-  const plan = planIndex !== null ? data.plan[planIndex] : null;
+  const index = planIndex === null ? data.plan.findIndex(i => i.exerciseId === id && i.state === "pending") : planIndex;
+  const candidate = data.plan[index];
+  const plan = !data.planSession?.completedAt && candidate?.exerciseId === id && (candidate.state || "pending") === "pending" ? candidate : null;
   const previous = data.sessions.findLast(s => s.exerciseId === id && s.completedAt && s.sets.length);
   const lastResults = previous ? `<aside class="previous-workout"><strong>Last workout · ${date(previous)}</strong>${previous.sets.map((set, i) => `<p>Set ${i + 1}: ${set.reps.length} reps · ${escape([...new Set(set.reps.map(r => r.load ?? set.load))].join(" / "))} kg${set.effort ? ` · effort ${set.effort}/10` : ""}</p>`).join("")}</aside>` : "";
   openDialog(escape(e.name), `<span class="eyebrow">SET UP. THEN GET TO WORK.</span><form id="setup-form">${fields({ ...e, ...plan }, `<label class="field">Rep input mode<select name="mode"><option value="auto" ${data.settings.mode === "auto" ? "selected" : ""}>Automatic motion · manual fallback</option><option value="manual" ${data.settings.mode === "manual" ? "selected" : ""}>Manual UP / DOWN</option></select></label>`)}${lastResults}<p class="fine-print">Attach the phone securely. Motion permission is requested only when you start. Rest begins after 3 seconds of stillness or when you choose Rest; Resume or a completed rep starts the next set. Target sets never stop you automatically.</p><button class="button full-width" type="submit">Start workout ${icon("arrow")}</button></form>`, async form => {
@@ -344,7 +367,11 @@ function setup(id, planIndex = null) {
     const s = { id: uid(), exerciseId: id, targetSets: values.sets, date: new Date().toISOString(), trainingDate: localDate(), completedAt: null, sets: [makeSet(values)] };
     data.sessions.push(s);
     data.active = { sessionId: s.id, phase: "tracking", resumePhase: "tracking", restPaused: false, elapsed: 0, restRemaining: 0, setIndex: 0, blocked: mode !== "manual", mode, manualPhase: "up", idleMs: 0, plannedSets: values.sets, positions: structuredClone(e.positions), ...values };
-    if (plan) { data.active.plannedSets = plan.sets; data.plan.splice(planIndex, 1); }
+    if (plan) {
+      data.planSession ??= { id: uid(), completedAt: null };
+      plan.id ??= uid(); plan.state = "active";
+      s.planId = data.planSession.id; s.planItemId = plan.id;
+    }
     dialog.close(); save(); navigate("live");
     if (permission) await handlePermission(permission); else useManual();
     requestWakeLock();
@@ -572,6 +599,7 @@ function finishWorkout() {
     s.difficulty = difficulty;
     s.completedAt = new Date().toISOString(); exercise(s.exerciseId).load = data.active.load;
     s.sets = s.sets.filter(set => set.reps.length);
+    updatePlanItem(s, s.sets.length ? "completed" : "pending");
     if (!s.sets.length) data.sessions = data.sessions.filter(x => x.id !== s.id);
     data.active = null; save(); page = "history"; render();
     if (s.sets.length) { queueNextExercise(s.id); showSession(s.id); }
@@ -580,6 +608,7 @@ function finishWorkout() {
 }
 function discardWorkout(id) {
   const discard = () => {
+    updatePlanItem(data.sessions.find(s => s.id === id), "pending");
     if (data.active?.sessionId === id) {
       stopSensor(); audio.stop(); stopVoice(); wakeLock?.release(); data.active = null;
     }
@@ -653,7 +682,8 @@ function nextExercisePanel(s) {
   if (!s) return "";
   const next = s.nextExercise;
   const e = exercise(next?.exerciseId);
-  return `<div data-next-exercise="${s.id}">${next ? `<section class="suggestion next-exercise"><h3>Next exercise</h3><p role="status">${escape(next.message)}</p>${e ? `<button class="button small" data-action="recommended-next" data-session="${s.id}" data-id="${e.id}">Set up ${escape(e.name)}</button>` : ""}<button class="button secondary small" data-action="choose-next-alternative" data-session="${s.id}">Choose another exercise</button>${next.response ? `<p>You ${next.response} this recommendation.</p>` : ""}</section>` : ""}</div>`;
+  const eligible = e && nextExerciseOptions(data).candidates.includes(data.exercises.indexOf(e));
+  return `<div data-next-exercise="${s.id}">${next ? `<section class="suggestion next-exercise"><h3>Next exercise</h3><p role="status">${escape(next.message)}</p>${eligible ? `<button class="button small" data-action="recommended-next" data-session="${s.id}" data-id="${e.id}">Set up ${escape(e.name)}</button>` : ""}<button class="button secondary small" data-action="choose-next-alternative" data-session="${s.id}">Choose another exercise</button>${next.response ? `<p>You ${next.response} this recommendation.</p>` : ""}</section>` : ""}</div>`;
 }
 async function queueNextExercise(sessionId) {
   const key = `${sessionId}/next`;
@@ -866,7 +896,12 @@ function acceptSuggestion(index) {
     data.conversation.push({ role: "user", content: `Accepted next exercise: ${exercise(s.exerciseId).name}.`, date: new Date().toISOString() });
     suggestions.splice(index, 1); save(); setup(s.exerciseId, data.plan.findIndex(i => i.exerciseId === s.exerciseId));
   } else if (s.type === "plan") {
-    confirmAction("Accept this session plan?", "This saves the proposed exercise order, sets, targets, loads, and rest. It will not start a workout or change an active set. You can edit each setup before starting.", "Accept plan", () => { data.plan = structuredClone(s.items); suggestions.splice(index, 1); save(); page = "home"; render(); });
+    if (data.planSession && session()?.planId === data.planSession.id && data.active) return notify("Finish your current exercise before replacing its session plan.");
+    confirmAction("Accept this session plan?", "This replaces the accepted plan with the proposed exercise order, sets, targets, loads, and rest. It will not start a workout or change an active set. You can edit each setup before starting.", "Accept plan", () => {
+      data.plan = structuredClone(s.items).map(i => ({ ...i, id: uid(), state: "pending" }));
+      data.planSession = { id: uid(), completedAt: null };
+      suggestions.splice(index, 1); save(true); page = "home"; render();
+    });
   } else {
     const e = exercise(s.exerciseId);
     confirmAction(`Accept ${s.type} suggestion?`, `${escape(e.name)} will use ${s.value}${s.type === "load" ? " kg" : s.type === "rest" ? " seconds" : " reps"} as its saved preference. The active set and its load will not change.`, "Accept suggestion", () => { e[s.type] = s.value; suggestions.splice(index, 1); save(); render(); });
@@ -927,6 +962,7 @@ document.addEventListener("click", async event => {
       chooseExercise(); break;
     }
     case "plan-start": setup(data.plan[Number(button.dataset.index)].exerciseId, Number(button.dataset.index)); break;
+    case "finish-plan": finishPlan(); break;
     case "archive-exercise": {
       const e = exercise(id);
       if (session()?.exerciseId === id) return notify("Finish this workout before archiving the exercise.");
@@ -999,7 +1035,7 @@ document.addEventListener("click", async event => {
         if (navigator.gpu && !coach.engine && !coach.loading) enableModel();
       }); break;
     case "clear-history": confirmAction("Clear workout history?", "This removes workouts, rep events, per-set coaching decisions, plans and coach messages. Your customized exercises, loads and preferences remain.", "Clear history", () => {
-      stopSensor(); stopVoice(); audio.stop(); wakeLock?.release(); data.sessions = []; data.active = null; data.plan = []; data.conversation = []; suggestions = []; pendingCoachMessage = null;
+      stopSensor(); stopVoice(); audio.stop(); wakeLock?.release(); data.sessions = []; data.active = null; data.plan = []; data.planSession = null; data.conversation = []; suggestions = []; pendingCoachMessage = null;
       save(true); render(); notify("Workout history cleared. Your exercise library is unchanged.");
     }); break;
     case "clear-conversation": confirmAction("Clear coach conversation?", "All locally saved coach messages will be removed. Exercises and workouts remain.", "Clear conversation", () => { data.conversation = []; suggestions = []; pendingCoachMessage = null; save(true); render(); }); break;

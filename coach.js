@@ -152,9 +152,12 @@ export function nextExerciseOptions(data) {
   const latest = data.sessions.findLast(s => s.completedAt && (s.trainingDate || localDate(s.date)) === today);
   const declinedId = latest?.nextExercise?.response === "declined" ? latest.nextExercise.exerciseId : null;
   const available = data.exercises.filter(e => !e.archived && !completed.has(e.id) && e.id !== activeId && e.id !== declinedId);
-  const planned = data.plan.find(item => available.some(e => e.id === item.exerciseId));
+  if (data.planSession?.completedAt) return { candidates: [], planned: true };
+  const planned = data.plan.find(item => (item.state || "pending") === "pending" && (data.planSession
+    ? data.exercises.some(e => e.id === item.exerciseId && !e.archived && e.id !== activeId && e.id !== declinedId)
+    : available.some(e => e.id === item.exerciseId)));
   if (planned) return { candidates: [data.exercises.findIndex(e => e.id === planned.exerciseId)], planned: true };
-  if (data.plan.length) return { candidates: [], planned: true };
+  if (data.planSession || data.plan.length) return { candidates: [], planned: true };
   const trained = new Set(data.exercises.filter(e => completed.has(e.id) || e.id === activeId).map(e => e.group));
   const primary = ["Chest & Shoulders", "Back", "Legs & Glutes"];
   const compound = ["Chest Press", "Shoulder Press", "Lat Pulldown", "Seated Row", "Leg Press", "Hip Thrust"];
@@ -170,7 +173,7 @@ export function nextExerciseOptions(data) {
 export function nextExerciseAdvice(data, index, planned, sessionId) {
   const e = data.exercises[index], source = data.sessions.find(s => s.id === sessionId);
   if (!e) return { message: `${planned ? "No eligible next exercise remains in your accepted plan." : "No uncompleted exercises remain in today's library."} You can finish for today or choose an exercise yourself.`, suggestions: [] };
-  const item = planned ? data.plan.find(i => i.exerciseId === e.id) : null;
+  const item = planned ? data.plan.find(i => i.exerciseId === e.id && (i.state || "pending") === "pending") : null;
   const reason = planned ? "Next in your accepted plan." : `Not yet completed today. Adds ${e.group.toLowerCase()} work without repeating an exercise.`;
   const caution = source?.difficulty >= 8 ? ` Your last exercise felt ${source.difficulty}/10; take extra rest and stop if you feel pain or dizziness.` : "";
   return checkSuggestions({

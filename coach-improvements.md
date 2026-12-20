@@ -12,7 +12,6 @@
 ## Implementation todos
 
 - [ ] Add a persistent future-session queue with explicit order, planned dates, editable settings, and pending/active/completed/skipped states.
-- [ ] Preserve accepted-plan identity after exercises start. Do not delete the last plan item and then recommend unlimited extra exercises. Offer an explicit session-complete endpoint.
 - [ ] Add reusable named templates: duplicate, edit, reorder, substitute, skip, and turn a template into a queued future session.
 - [ ] Model true multi-exercise gym sessions, with one session summary and exercise blocks. Distinguish gym visits from individual exercise histories in weekly statistics.
 - [ ] Make the Overview provide sessions to start/resume rather than a static exercise-card selection. Keep the exercise catalog available separately.

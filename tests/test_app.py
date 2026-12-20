@@ -1283,6 +1283,100 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.state()["sessions"][0]["nextExercise"]["response"], "declined")
         self.assertIsNone(self.state()["active"])
 
+    def test_accepted_plan_keeps_last_item_and_finishes_explicitly(self):
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async(message,d)=>({message:'One planned exercise.',suggestions:[{type:'plan',
+            items:[{exerciseId:d.exercises.find(e=>e.name==='Seated Row').id,sets:3,target:8,load:30,rest:45}]}]});
+        }""")
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="Plan my session", exact=True).click()
+        self.page.get_by_role("button", name="Accept suggestion").click()
+        self.page.get_by_role("button", name="Accept plan", exact=True).click()
+        accepted = self.state()
+        self.start(manual=True)
+        active = self.state()
+        self.assertEqual(len(active["plan"]), 1)
+        self.assertEqual(active["plan"][0]["state"], "active")
+        self.assertEqual(active["sessions"][0]["planId"], accepted["planSession"]["id"])
+        self.assertEqual(active["sessions"][0]["planItemId"], accepted["plan"][0]["id"])
+        self.page.get_by_role("button", name="UP", exact=True).click()
+        self.page.get_by_role("button", name="DOWN", exact=True).click()
+        self.state()
+        self.page.reload()
+        self.assertEqual(self.state()["plan"][0]["state"], "active")
+        self.finish()
+        expect(self.page.locator("dialog .next-exercise")).to_contain_text("No eligible next exercise")
+        self.assertEqual(self.state()["plan"][0]["state"], "completed")
+        self.navigate("Overview")
+        self.page.reload()
+        self.assertEqual(self.state()["planSession"]["id"], accepted["planSession"]["id"])
+        expect(self.page.locator(".plan-panel")).to_contain_text("1/1 DONE")
+        self.page.get_by_role("button", name="Finish session plan", exact=True).click()
+        self.page.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertIsNone(self.state()["planSession"]["completedAt"])
+        self.page.get_by_role("button", name="Finish session plan", exact=True).click()
+        self.page.get_by_role("button", name="Finish plan", exact=True).click()
+        expect(self.page.locator(".plan-panel")).to_contain_text("Session plan complete")
+        self.page.reload()
+        self.assertIsNotNone(self.state()["planSession"]["completedAt"])
+        result = self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');return new LocalCoach().nextExercise(await savedState());
+        }""")
+        self.assertEqual(result["suggestions"], [])
+        self.assertEqual(len(self.state()["sessions"]), 1)
+
+    def test_plan_discard_restores_pending_and_completion_skips_remaining(self):
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async(message,d)=>({message:'Two planned exercises.',suggestions:[{type:'plan',
+            items:['Seated Row','Lat Pulldown'].map(name=>({exerciseId:d.exercises.find(e=>e.name===name).id,sets:3,target:8,load:30,rest:45}))}]});
+        }""")
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="Plan my session", exact=True).click()
+        self.page.get_by_role("button", name="Accept suggestion").click()
+        self.page.get_by_role("button", name="Accept plan", exact=True).click()
+        self.start(manual=True)
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.assertEqual(self.state()["plan"][0]["state"], "pending")
+        self.assertEqual(self.state()["sessions"], [])
+        self.navigate("Overview")
+        self.page.get_by_role("button", name="Finish session plan", exact=True).click()
+        self.page.get_by_role("button", name="Finish plan", exact=True).click()
+        self.assertEqual([i["state"] for i in self.state()["plan"]], ["skipped", "skipped"])
+        self.assertIsNone(self.state()["active"])
+        self.navigate("Settings")
+        self.page.get_by_role("button", name="Clear workout history").click()
+        self.page.get_by_role("button", name="Clear history", exact=True).click()
+        self.assertIsNone(self.state()["planSession"])
+
+    def test_plan_backup_identity_and_reference_remapping(self):
+        result = self.page.evaluate("""async()=>{
+          const {defaults,migrate,validate,merge}=await import('./store.js');
+          const incoming=defaults(),e=incoming.exercises[0];
+          e.name='Different machine';
+          incoming.plan=[{id:'planned-item',state:'pending',exerciseId:e.id,sets:3,target:8,load:30,rest:45}];
+          incoming.planSession={id:'accepted-plan',completedAt:null};
+          const first=merge(defaults(),incoming),twice=merge(first,incoming);
+          const different=structuredClone(incoming);different.planSession.id='another-plan';
+          const preserved=merge(twice,different);
+          let rejected=0;
+          for(const mutate of [d=>d.plan[0].state='invented',d=>d.planSession.completedAt='not-a-date']){
+            const invalid=structuredClone(first);mutate(invalid);try{validate(invalid)}catch{rejected++}
+          }
+          return {first,twice,preserved,rejected,legacy:migrate(validate({...defaults(),plan:[{exerciseId:e.id,sets:3,target:8,load:30,rest:45}]}))};
+        }""")
+        self.assertEqual(result["first"]["planSession"]["id"], "accepted-plan")
+        self.assertEqual(result["twice"]["plan"], result["first"]["plan"])
+        self.assertEqual(result["preserved"]["planSession"]["id"], "accepted-plan")
+        planned_id = result["first"]["plan"][0]["exerciseId"]
+        self.assertEqual(next(e["name"] for e in result["first"]["exercises"] if e["id"] == planned_id), "Different machine")
+        self.assertEqual(result["legacy"]["plan"][0]["state"], "pending")
+        self.assertEqual(result["rejected"], 2)
+
     def test_next_exercise_filters_and_saved_data_fallback(self):
         result = self.page.evaluate("""async()=>{
           const {LocalCoach,nextExerciseOptions}=await import('./coach.js'),{defaults,uid,validate}=await import('./store.js');
