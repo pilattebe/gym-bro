@@ -28,6 +28,10 @@ const browserCaches = [
   path.join(homedir(), "Library", "Caches", "ms-playwright"),
   path.join(homedir(), ".cache", "ms-playwright"),
 ];
+const platformReads =
+  process.platform === "linux"
+    ? ["/proc/version", "/proc/sys/fs/binfmt_misc/WSLInterop", "/run/WSL"]
+    : [];
 
 const tools: Record<string, Tool> = {
   typecheck: { entry: "typescript/bin/tsc", args: ["--noEmit"] },
@@ -40,6 +44,7 @@ const tools: Record<string, Tool> = {
   bundle: {
     entry: "vite/bin/vite.js",
     args: ["build"],
+    reads: platformReads,
     writes: ["dist", "node_modules/.vite-temp"],
     addons: true,
     workers: true,
@@ -47,6 +52,7 @@ const tools: Record<string, Tool> = {
   dev: {
     entry: "vite/bin/vite.js",
     args: ["--host", "127.0.0.1"],
+    reads: platformReads,
     writes: ["node_modules/.vite", "node_modules/.vite-temp"],
     addons: true,
     workers: true,
@@ -54,6 +60,7 @@ const tools: Record<string, Tool> = {
   preview: {
     entry: "vite/bin/vite.js",
     args: ["preview", "--host", "127.0.0.1"],
+    reads: platformReads,
     writes: ["node_modules/.vite-temp"],
     addons: true,
   },
