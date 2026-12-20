@@ -6,12 +6,19 @@ export interface SessionDraft {
   plannedDate: string | null;
   exercises: SessionExercise[];
 }
+export interface SessionEditorAI {
+  request: string;
+  busy: boolean;
+  status: string;
+}
 
 export function sessionEditor(
   draft: SessionDraft,
   exercises: Exercise[],
   template: boolean,
   submitLabel: string,
+  ai?: SessionEditorAI,
+  singleExercise = false,
 ): JSX.Element {
   return (
     <form id="session-editor">
@@ -24,6 +31,44 @@ export function sessionEditor(
           Planned date
           <input name="plannedDate" type="date" value={draft.plannedDate || ""} />
         </label>
+      ) : (
+        ""
+      )}
+      {ai ? (
+        <section
+          class="session-ai"
+          aria-label="Exercise list editor"
+          aria-busy={ai.busy ? "true" : "false"}
+        >
+          <label class="field">
+            Edit exercises with AI
+            <textarea
+              name="ai-request"
+              maxlength="2000"
+              rows="3"
+              placeholder="Add the same exercises as last Friday, or remove triceps exercises."
+              value={ai.request}
+            />
+          </label>
+          <button
+            type="button"
+            class="button secondary small"
+            data-action="gym-editor-ai"
+            disabled={ai.busy}
+          >
+            {ai.busy ? "Updating exercise list..." : "Update exercise list"}
+          </button>
+          <p class="fine-print" role="status">
+            {ai.status || "Only edits this list. Review the changes before saving."}
+          </p>
+        </section>
+      ) : (
+        ""
+      )}
+      {singleExercise ? (
+        <button type="button" class="text-button" data-action="choose">
+          Choose a single exercise
+        </button>
       ) : (
         ""
       )}
@@ -104,6 +149,35 @@ export function sessionEditor(
                   />
                 </label>
               </div>
+              {item.setups ? (
+                <details>
+                  <summary>Set-by-set settings</summary>
+                  <p class="fine-print">
+                    Changing the main settings replaces this set-by-set plan.
+                  </p>
+                  {item.setups.map((setup, setIndex) => (
+                    <div class="form-grid">
+                      {(["target", "load", "rest"] as const).map((key) => (
+                        <label class="field">
+                          {`Set ${setIndex + 1} ${key === "target" ? "target reps" : key === "load" ? "load (kg)" : "rest (seconds)"}`}
+                          <input
+                            name={`planned-${key}-${item.id}-${setIndex}`}
+                            type="number"
+                            min={key === "target" ? 1 : 0}
+                            max={key === "target" ? 100 : key === "load" ? 1000 : 1800}
+                            step={key === "target" ? "1" : "any"}
+                            required
+                            disabled={locked}
+                            value={setup[key]}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ))}
+                </details>
+              ) : (
+                ""
+              )}
               {locked ? (
                 <p>{item.state}: recorded settings remain unchanged.</p>
               ) : (

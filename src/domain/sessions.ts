@@ -14,6 +14,7 @@ export function sessionExercises(items: ExercisePlanItem[]): SessionExercise[] {
     target: item.target,
     load: item.load,
     rest: item.rest,
+    ...(item.setups ? { setups: structuredClone(item.setups) } : {}),
     id: uid(),
     state: "pending",
   }));
@@ -100,6 +101,8 @@ export function attachWorkout(
     gym.exercises.push(block);
   }
   block.state = "active";
+  if (item?.setups) block.setups = structuredClone(item.setups);
+  else delete block.setups;
   block.sets = workout.targetSets || block.sets;
   if (workout.sets[0]) {
     block.target = workout.sets[0].target;
@@ -110,6 +113,28 @@ export function attachWorkout(
   workout.gymExerciseId = block.id;
   workout.planId = gym.id;
   workout.planItemId = block.id;
+}
+
+export function overrideFutureSetups(
+  data: AppData,
+  workout: WorkoutSession,
+  key: "target" | "load" | "rest",
+  value: number,
+): void {
+  const active = data.active;
+  if (!active || active.sessionId !== workout.id) return;
+  const blocks = [
+    data.gymSessions
+      .find((gym) => gym.id === workout.gymSessionId)
+      ?.exercises.find((item) => item.id === workout.gymExerciseId),
+    data.plan.find((item) => item.id === workout.gymExerciseId || item.id === workout.planItemId),
+  ];
+  const from = active.setIndex + (workout.sets[active.setIndex]?.reps.length ? 1 : 0);
+  for (const block of blocks) {
+    if (!block?.setups) continue;
+    for (const setup of block.setups.slice(from)) setup[key] = value;
+    if (from === 0) block[key] = value;
+  }
 }
 
 export function migrateGymSessions(data: AppData): void {

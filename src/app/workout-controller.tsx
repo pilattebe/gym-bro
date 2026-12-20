@@ -1,5 +1,6 @@
 import type { Rep } from "../domain/model";
 import { bounds, makeSet, uid } from "../domain/store";
+import { overrideFutureSetups } from "../domain/sessions";
 import { OrientationGuard } from "../services/detector";
 import type { AppContext } from "./context";
 export function createWorkoutController(
@@ -474,6 +475,13 @@ export function createWorkoutController(
     } = context();
     const a = runtime.data.active;
     if (!a || !["rest", "ready"].includes(a.phase)) return;
+    const workout = session()!;
+    const index = a.setIndex + (currentSet()!.reps.length ? 1 : 0);
+    const block = runtime.data.gymSessions
+      .find((gym) => gym.id === workout.gymSessionId)
+      ?.exercises.find((item) => item.id === workout.gymExerciseId);
+    const prescribed = block?.setups?.[index];
+    if (prescribed) Object.assign(a, prescribed);
     if (a.nextLoad !== undefined) {
       a.load = a.nextLoad;
       delete a.nextLoad;
@@ -523,6 +531,7 @@ export function createWorkoutController(
     if (!betweenReps()) return notify("Change load only between reps.");
     value = Math.round(value * 100) / 100;
     if (value === a.load) return true;
+    overrideFutureSetups(runtime.data, session()!, "load", value);
     const split = a.phase === "tracking" && currentSet()!.reps.length > 0;
     if (split) finishSet();
     a.load = value;

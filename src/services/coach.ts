@@ -82,6 +82,21 @@ export function boundedMessages(messages: Message[], maxTokens: number): Message
   const final = messages.at(-1);
   if (!system || !final) throw new Error("The coach request is empty.");
   const room = budget - byteTokens(system.content) - 64;
+  if (messages.length === 2) {
+    let kind: unknown;
+    try {
+      kind = z.record(z.string(), z.unknown()).parse(JSON.parse(final.content)).kind;
+    } catch {
+      kind = undefined;
+    }
+    if (kind === "exercise-list-edit") {
+      if (byteTokens(final.content) > room)
+        throw new Error(
+          "This list is too large for the on-device model. Use smaller edits or the manual controls.",
+        );
+      return messages;
+    }
+  }
   if (room < 100)
     throw new Error("This coach request exceeds the available context. Use a suggested question.");
   const reduce = (content: string, limit: number) => {

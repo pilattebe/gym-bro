@@ -216,7 +216,10 @@ export function createSessionViews(context: () => ViewContext) {
             <button class="button" data-action="gym-new">
               Plan a session
             </button>
-            <button class="button secondary" data-action={data.active ? "resume-view" : "choose"}>
+            <button
+              class="button secondary"
+              data-action={data.active ? "resume-view" : "gym-new-start"}
+            >
               {data.active ? "Return to workout" : "Start a workout"}
             </button>
           </div>

@@ -20,6 +20,27 @@ const setup = {
   load: z.number().min(0).max(1000),
   rest: z.number().min(0).max(1800),
 };
+const plannedSetups = z
+  .array(
+    z.object({
+      target: setup.target,
+      load: setup.load,
+      rest: setup.rest,
+    }),
+  )
+  .min(1)
+  .max(20)
+  .optional();
+const consistentSetups = (item: {
+  sets: number;
+  target: number;
+  load: number;
+  rest: number;
+  setups?: { target: number; load: number; rest: number }[] | undefined;
+}) =>
+  !item.setups ||
+  (item.setups.length === item.sets &&
+    (["target", "load", "rest"] as const).every((key) => item[key] === item.setups![0]![key]));
 const decision = {
   id,
   state: z.enum(["pending", "accepted", "denied"]),
@@ -41,12 +62,15 @@ const exercise = z.object({
     .max(1000)
     .refine((v) => !!v.trim()),
 });
-const planItem = z.object({
-  ...setup,
-  exerciseId: id,
-  id: id.optional(),
-  state: z.enum(["pending", "active", "completed", "skipped"]).optional(),
-});
+const planItem = z
+  .object({
+    ...setup,
+    setups: plannedSetups,
+    exerciseId: id,
+    id: id.optional(),
+    state: z.enum(["pending", "active", "completed", "skipped"]).optional(),
+  })
+  .refine(consistentSetups);
 const calendarDate = z
   .string()
   .refine(
@@ -71,12 +95,15 @@ const status = z.enum(["pending", "ready", "unavailable"]);
 const phase = z.enum(["tracking", "paused", "rest", "ready"]);
 const mode = z.enum(["auto", "manual"]);
 const date = z.string().refine((v) => Number.isFinite(Date.parse(v)));
-const sessionExercise = z.object({
-  ...setup,
-  id,
-  exerciseId: id,
-  state: z.enum(["pending", "active", "completed", "skipped"]),
-});
+const sessionExercise = z
+  .object({
+    ...setup,
+    setups: plannedSetups,
+    id,
+    exerciseId: id,
+    state: z.enum(["pending", "active", "completed", "skipped"]),
+  })
+  .refine(consistentSetups);
 const sessionExercises = z
   .array(sessionExercise)
   .max(20)

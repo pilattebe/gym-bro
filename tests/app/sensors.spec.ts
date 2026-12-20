@@ -6,6 +6,7 @@ test("motion_denied_and_stream_unavailable", async ({ app: self, baseURL }) => {
   assert.ok(baseURL);
   await evaluateBrowser<unknown>(self.page, "window.motionPermission='denied'");
   await self.page.getByRole("button", { name: "Start a workout", exact: true }).click();
+  await self.page.getByRole("button", { name: "Choose a single exercise", exact: true }).click();
   await self.page
     .locator("dialog")
     .getByRole("button", { name: "Start Seated Row", exact: true })

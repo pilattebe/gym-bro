@@ -91,6 +91,20 @@ loads, rest, or exercise substitutions before training. Only one session can be
 active. Starting a session does not start motion tracking: each exercise has an
 explicit setup and start step.
 
+Start and plan screens include a list-only exercise editor, not a chatbot.
+Every AI request receives the complete current draft and returns a validated
+replacement list. Manual additions, substitutions, ordering, skipping, removal,
+and settings remain available for every exercise, including AI-added ones.
+Nothing is saved until you confirm the session. The original single-exercise
+chooser remains available from Start.
+
+Requests such as “add the same exercises as last Friday” use the recorded visit
+order and preserve each performed set's load, target reps, and rest. Copied
+set-by-set settings can be edited manually and are applied during training;
+explicit load or accepted set-coach changes override future prescriptions.
+Historical copies and targeted removals also work without a model. Oversized
+model requests fail visibly rather than silently omitting part of the list.
+
 Named templates can be edited, duplicated, reordered, and queued independently.
 Skipped template exercises are omitted when queuing; subsequent template edits
 never change queued sessions. Finishing a visit preserves recorded exercises and

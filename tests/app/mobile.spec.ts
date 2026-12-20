@@ -236,6 +236,7 @@ test("mobile_editor_actions_and_long_dialog_titles_do_not_overflow", async ({
   await self.state();
   await self.navigate("Overview");
   await self.page.getByRole("button", { name: "Start a workout", exact: true }).click();
+  await self.page.getByRole("button", { name: "Choose a single exercise", exact: true }).click();
   await self.page.getByRole("button", { name: "Start " + name, exact: true }).click();
   for (const viewport of PHONE_VIEWPORTS) {
     const [width, _height, _top, _bottom, side] = viewport;

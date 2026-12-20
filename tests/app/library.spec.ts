@@ -74,6 +74,7 @@ test("every_catalog_edit_and_setup_button", async ({ app: self, baseURL }) => {
   assert.deepStrictEqual(await self.page.locator(".library-row").count(), 29);
   await self.navigate("Overview");
   await self.page.getByRole("button", { name: "Start a workout", exact: true }).click();
+  await self.page.getByRole("button", { name: "Choose a single exercise", exact: true }).click();
   await self.page.getByLabel("Find an exercise").fill("traction");
   assert.deepStrictEqual(await self.page.locator("dialog .library-row").count(), 1);
   await self.page.getByRole("button", { name: "Close dialog" }).click();

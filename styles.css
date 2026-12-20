@@ -2951,6 +2951,15 @@ dialog .eyebrow {
 .session-editor-list select {
   width: 100%;
 }
+.session-ai {
+  padding: 16px;
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.session-ai textarea {
+  resize: vertical;
+}
 @media (max-width: 760px) {
   .mobile-nav .nav-item {
     min-width: 0;

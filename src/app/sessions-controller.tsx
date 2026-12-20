@@ -2,16 +2,27 @@ import type { ExercisePlanItem, GymSession, SessionTemplate } from "../domain/mo
 import { activateGymSession, createGymSession, sessionExercises } from "../domain/sessions";
 import { validate } from "../domain/store";
 import { uid } from "../domain/time";
+import { validateEditedList } from "../domain/session-editing";
 import { sessionEditor } from "../features/session-editor";
 import { nextExerciseAdvice, nextExerciseOptions } from "../services/coach";
 import type { SessionDraft } from "../features/session-editor";
+import type { SessionEditorAI } from "../features/session-editor";
+import { editSessionList } from "../services/session-editor";
 import type { AppContext } from "./context";
 import { errorMessage } from "./errors";
 
 export function createSessionsController(
   context: () => AppContext,
 ): Pick<AppContext, "handleSessionAction" | "queueSessionPlan"> {
-  let editor: { draft: SessionDraft; template: boolean; id?: string; label: string } | null = null;
+  let editor: {
+    draft: SessionDraft;
+    template: boolean;
+    id?: string;
+    label: string;
+    start: boolean;
+    singleExercise: boolean;
+    ai: SessionEditorAI;
+  } | null = null;
 
   function commit(gymId?: string): void {
     const { save, render, state: runtime } = context();
@@ -71,26 +82,54 @@ export function createSessionsController(
     if (!editor) return;
     editor.draft.name = String(form.get("name") || "").trim();
     editor.draft.plannedDate = String(form.get("plannedDate") || "") || null;
+    editor.ai.request = String(form.get("ai-request") || "");
     for (const item of editor.draft.exercises) {
       if (item.state === "completed" || item.state === "active") continue;
+      const before = structuredClone(item);
       item.exerciseId = String(form.get(`exercise-${item.id}`) || item.exerciseId);
       for (const key of ["sets", "target", "load", "rest"] as const)
         item[key] = Number(form.get(`${key}-${item.id}`));
+      if (
+        item.exerciseId !== before.exerciseId ||
+        (["sets", "target", "load", "rest"] as const).some((key) => item[key] !== before[key])
+      )
+        delete item.setups;
+      else if (item.setups) {
+        item.setups = item.setups.map((setup, index) => ({
+          target: Number(form.get(`planned-target-${item.id}-${index}`) ?? setup.target),
+          load: Number(form.get(`planned-load-${item.id}-${index}`) ?? setup.load),
+          rest: Number(form.get(`planned-rest-${item.id}-${index}`) ?? setup.rest),
+        }));
+        Object.assign(item, item.setups[0]);
+      }
     }
   }
 
   function showEditor(): void {
-    const { dialog, notify, openDialog, state: runtime } = context();
+    const { dialog, notify, openDialog, setup, state: runtime } = context();
     const current = editor;
     if (!current) return;
     openDialog(
-      current.template ? "Session template" : "Plan your session",
-      () => sessionEditor(current.draft, runtime.data.exercises, current.template, current.label),
+      current.template
+        ? "Session template"
+        : current.singleExercise
+          ? "Start your session"
+          : "Plan your session",
+      () =>
+        sessionEditor(
+          current.draft,
+          runtime.data.exercises,
+          current.template,
+          current.label,
+          current.template ? undefined : current.ai,
+          current.singleExercise,
+        ),
       (form) => {
         readDraft(form);
         if (!current.draft.exercises.some((item) => item.state !== "skipped"))
           return notify("Include at least one exercise.");
         const data = structuredClone(runtime.data);
+        let gymId = current.id;
         try {
           if (current.template) {
             const record: SessionTemplate = {
@@ -119,7 +158,9 @@ export function createSessionsController(
             else {
               const gym = createGymSession(current.draft.name, [], current.draft.plannedDate);
               gym.exercises = structuredClone(current.draft.exercises);
+              if (current.start) activateGymSession(data, gym);
               data.gymSessions.push(gym);
+              gymId = gym.id;
             }
             const selected = data.gymSessions.find((gym) => gym.id === data.planSession?.id);
             if (selected) data.plan = selected.exercises;
@@ -130,18 +171,29 @@ export function createSessionsController(
         }
         editor = null;
         dialog.close();
-        commit(current.template ? undefined : current.id);
+        commit(current.template ? undefined : gymId);
+        if (current.start) {
+          const first = runtime.data.plan.findIndex((item) => item.state === "pending");
+          if (first >= 0) setup(runtime.data.plan[first]!.exerciseId, first);
+        }
       },
     );
   }
 
-  function edit(template: boolean, record?: GymSession | SessionTemplate, duplicate = false): void {
+  function edit(
+    template: boolean,
+    record?: GymSession | SessionTemplate,
+    duplicate = false,
+    start = false,
+  ): void {
     const { state: runtime, notify } = context();
     const first = runtime.data.exercises.find((exercise) => !exercise.archived);
     if (!first && !record) return notify("Add an exercise to the library first.");
     const exercises = record
       ? structuredClone(record.exercises)
-      : sessionExercises([{ ...first!, exerciseId: first!.id }]);
+      : start
+        ? []
+        : sessionExercises([{ ...first!, exerciseId: first!.id }]);
     if (duplicate)
       for (const item of exercises) {
         item.id = uid();
@@ -149,8 +201,17 @@ export function createSessionsController(
       }
     editor = {
       template,
+      start: start && !record,
+      singleExercise: start,
+      ai: { request: "", busy: false, status: "" },
       ...(record && !duplicate ? { id: record.id } : {}),
-      label: template ? "Save template" : record && !duplicate ? "Save session" : "Queue session",
+      label: template
+        ? "Save template"
+        : record && !duplicate
+          ? "Save session"
+          : start
+            ? "Start session"
+            : "Queue session",
       draft: {
         name: record
           ? `${record.name}${duplicate && template ? " copy" : ""}`
@@ -162,6 +223,58 @@ export function createSessionsController(
       },
     };
     showEditor();
+  }
+
+  async function editWithAI(): Promise<void> {
+    const { coach, dialog, sendCoach, state: runtime } = context();
+    const current = editor;
+    const form = dialog.querySelector<HTMLFormElement>("#session-editor");
+    if (!current || current.template || current.ai.busy || !form) return;
+    readDraft(new FormData(form));
+    const snapshot = JSON.stringify(current.draft);
+    const request = current.ai.request;
+    current.ai.busy = true;
+    current.ai.status = "Updating this exercise list...";
+    showEditor();
+    try {
+      const result = await editSessionList(
+        coach,
+        request,
+        structuredClone(current.draft.exercises),
+        structuredClone(runtime.data),
+      );
+      const latest = dialog.querySelector<HTMLFormElement>("#session-editor");
+      if (editor !== current || !dialog.open || !latest) return;
+      readDraft(new FormData(latest));
+      if (JSON.stringify(current.draft) !== snapshot) {
+        current.ai.status = "Your draft changed while AI was working. Send the request again.";
+      } else {
+        current.draft.exercises = validateEditedList(
+          result.items,
+          current.draft.exercises,
+          runtime.data,
+        );
+        current.ai.status =
+          result.source === "saved-data"
+            ? "Updated from your saved workout data. Review the list."
+            : "Exercise list updated. Review the changes.";
+        if (current.ai.request === request) current.ai.request = "";
+      }
+    } catch (error) {
+      const latest = dialog.querySelector<HTMLFormElement>("#session-editor");
+      if (editor !== current || !dialog.open || !latest) return;
+      readDraft(new FormData(latest));
+      current.ai.status = errorMessage(error);
+    } finally {
+      current.ai.busy = false;
+      if (editor === current && dialog.open && dialog.querySelector("#session-editor"))
+        showEditor();
+      if (runtime.pendingCoachMessage && !coach.busy) {
+        const message = runtime.pendingCoachMessage;
+        runtime.pendingCoachMessage = null;
+        void sendCoach(message);
+      }
+    }
   }
 
   function handleEditor(action: string, index: number): void {
@@ -203,8 +316,16 @@ export function createSessionsController(
     const gym = runtime.data.gymSessions.find((gym) => gym.id === id);
     const template = runtime.data.templates.find((template) => template.id === id);
     try {
-      if (action.startsWith("gym-editor-")) handleEditor(action, index);
+      if (action === "gym-editor-ai") void editWithAI();
+      else if (action.startsWith("gym-editor-")) handleEditor(action, index);
       else if (action === "gym-new") edit(false);
+      else if (action === "gym-new-start")
+        edit(
+          false,
+          runtime.data.gymSessions.find((gym) => gym.state === "active"),
+          false,
+          true,
+        );
       else if (action === "template-new") edit(true);
       else if (action === "template-edit" && template) edit(true, template);
       else if (action === "template-duplicate" && template) edit(true, template, true);

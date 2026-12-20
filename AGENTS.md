@@ -57,6 +57,14 @@ safe for existing users and concurrent developers.
   ambiguous. Never silently queue a session or alter an accepted workout.
 - Keep proposal cards with their originating reply. Plan primary movements
   before accessories, respect requested machines, and preserve saved settings.
+- The start/plan AI textbox edits only the transient exercise list, not a chat.
+  Supply the complete current list on every request and validate complete
+  replacement lists. Never truncate list context or mutate saved data until
+  the user confirms. Discard late results after manual edits, save, or close.
+- Historical copies preserve visit/block order and every recorded set's load,
+  target, and rest. Keep optional per-set prescriptions through templates,
+  backups, merges, setup, and next-set execution. Explicit manual or accepted
+  set-coach changes override future prescriptions. Recorded blocks stay immutable.
 
 - Preserve compatibility with the existing `gym-bro` IndexedDB database and
   version-1 `gym-bro-v1` backups.

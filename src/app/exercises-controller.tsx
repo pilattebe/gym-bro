@@ -392,6 +392,14 @@ export function createExercisesController(
           if (!ok) notify("Audio unavailable. Visual workout controls still work.");
         });
         Object.assign(e, values);
+        if (plan?.setups) {
+          if (plan.sets !== values.sets) delete plan.setups;
+          else
+            for (const key of ["target", "load", "rest"] as const)
+              if (values[key] !== plan[key])
+                for (const setup of plan.setups) setup[key] = values[key];
+          Object.assign(plan, values);
+        }
         const s: WorkoutSession = {
           id: uid(),
           exerciseId: id,

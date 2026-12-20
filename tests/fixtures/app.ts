@@ -137,6 +137,7 @@ export class AppHarness {
 
   async start(rest = 60, manual = false, target = 10, settled = true): Promise<void> {
     await this.page.getByRole("button", { name: "Start a workout", exact: true }).click();
+    await this.page.getByRole("button", { name: "Choose a single exercise", exact: true }).click();
     await this.page
       .locator("dialog")
       .getByRole("button", { name: "Start Seated Row", exact: true })

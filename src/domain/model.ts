@@ -64,6 +64,7 @@ export type NumericProposal = NumericSuggestion & ProposalDecision;
 export type Proposal = Suggestion & ProposalDecision;
 export interface ExercisePlanItem extends ExerciseSetup {
   exerciseId: string;
+  setups?: Pick<ExerciseSetup, "target" | "load" | "rest">[];
   id?: string;
   state?: "pending" | "active" | "completed" | "skipped";
 }
@@ -151,6 +152,7 @@ export interface SessionExercise extends ExerciseSetup {
   id: string;
   exerciseId: string;
   state: SessionState;
+  setups?: Pick<ExerciseSetup, "target" | "load" | "rest">[];
 }
 export interface GymSession {
   id: string;

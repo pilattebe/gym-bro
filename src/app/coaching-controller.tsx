@@ -1,5 +1,6 @@
 import type { Proposal, WorkoutSession } from "../domain/model";
 import { recap, uid } from "../domain/store";
+import { overrideFutureSetups } from "../domain/sessions";
 import { nextExerciseAdvice, nextExerciseOptions } from "../services/coach";
 import type { AppContext } from "./context";
 import { errorMessage } from "./errors";
@@ -208,6 +209,7 @@ export function createCoachingController(
       e[suggestion.type] = suggestion.value;
       const a = runtime.data.active;
       if (a && session()!.exerciseId === e.id && suggestion.type !== "sets") {
+        overrideFutureSetups(runtime.data, session()!, suggestion.type, suggestion.value);
         if (
           suggestion.type !== "load" ||
           (betweenReps() && (currentSet()!.finished || !currentSet()!.reps.length))
