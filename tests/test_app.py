@@ -4,10 +4,13 @@
 # ///
 """Browser integration tests. Synthetic sensors are not hardware certification."""
 import json
+import os
 import re
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from urllib.request import urlopen
@@ -15,7 +18,8 @@ from urllib.request import urlopen
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parent.parent
-URL = "http://127.0.0.1:8765"
+PORT = int(os.environ.get("GYM_BRO_TEST_PORT", "8765"))
+URL = f"http://127.0.0.1:{PORT}"
 KEY = "gym-bro-v1"
 PHONE_VIEWPORTS = [(402, 681, 0, 0, 0), (402, 874, 62, 34, 0), (756, 352, 0, 0, 0), (874, 402, 0, 21, 62)]
 SILENT_AUDIO_INIT = """
@@ -909,6 +913,137 @@ class BrowserTests(unittest.TestCase):
         self.navigate("History")
         self.page.locator(".session-row").click()
         expect(self.page.locator(".session-dialog")).to_contain_text("Difficulty: 10/10")
+
+    def test_finish_dialog_actions_align_and_fit_mobile_safe_areas(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Finish workout", exact=True).click()
+        form = self.page.locator("#finish-workout-form")
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            form.locator(".dialog-actions").scroll_into_view_if_needed()
+            cancel = form.get_by_role("button", name="Cancel", exact=True).bounding_box()
+            finish = form.get_by_role("button", name="Finish workout", exact=True).bounding_box()
+            discard = form.get_by_role("button", name="Discard workout", exact=True).bounding_box()
+            actions = form.locator(".dialog-actions").bounding_box()
+            self.assertAlmostEqual(cancel["y"], finish["y"], delta=1)
+            self.assertAlmostEqual(cancel["width"], finish["width"], delta=1)
+            self.assertAlmostEqual(cancel["height"], finish["height"], delta=1)
+            self.assertAlmostEqual(discard["width"], actions["width"], delta=1)
+            for box in [cancel, finish, discard]:
+                self.assertGreaterEqual(box["height"], 44)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side + 1)
+                self.assertGreaterEqual(box["y"], top)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        self.phone_viewport(*PHONE_VIEWPORTS[0])
+        self.page.locator("dialog").screenshot(path=str(ROOT / f"tests/finish-dialog-{self.browser_name}.png"))
+        form.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertIsNotNone(self.state()["active"])
+        self.finish()
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            buttons = self.page.locator("dialog .next-exercise > .button")
+            self.assertEqual(buttons.count(), 2)
+            buttons.last.scroll_into_view_if_needed()
+            first, last = [buttons.nth(i).bounding_box() for i in range(2)]
+            self.assertAlmostEqual(first["x"], last["x"], delta=1)
+            self.assertAlmostEqual(first["width"], last["width"], delta=1)
+            for box in [first, last]:
+                self.assertGreaterEqual(box["height"], 44)
+                self.assertGreaterEqual(box["x"], side)
+                self.assertLessEqual(box["x"] + box["width"], width - side + 1)
+                self.assertGreaterEqual(box["y"], top)
+                self.assertLessEqual(box["y"] + box["height"], height - bottom + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+
+    def test_pwa_update_refreshes_a_warm_stylesheet_cache(self):
+        stage = {"version": 1}
+
+        class Handler(SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(ROOT), **kwargs)
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/":
+                    content = b"<!doctype html><link rel='stylesheet' href='/styles.css'><body>Update test</body>"
+                    kind, policy = "text/html", "no-cache"
+                elif path == "/styles.css":
+                    content = (ROOT / "styles.css").read_bytes() + f"\nbody{{--pwa-update-test:{stage['version']}}}".encode()
+                    kind, policy = "text/css", "public, max-age=3600"
+                elif path == "/sw.js":
+                    content = re.sub(r'const CACHE = "[^"]+";', f'const CACHE = "gym-bro-shell-http-test-{stage["version"]}";', (ROOT / "sw.js").read_text()).encode()
+                    kind, policy = "text/javascript", "no-cache"
+                else:
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Cache-Control", policy)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        page = self.context.new_page()
+        try:
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            page.wait_for_function("getComputedStyle(document.body).getPropertyValue('--pwa-update-test').trim()==='1'")
+            page.evaluate("async()=>{await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;}")
+            page.wait_for_function("navigator.serviceWorker.controller!==null")
+            stage["version"] = 2
+            page.evaluate("async()=>{const r=await navigator.serviceWorker.getRegistration();await r.update();}")
+            wait_for_saved(page, "async()=>!!(await navigator.serviceWorker.getRegistration()).waiting")
+            page.evaluate("async()=>{const r=await navigator.serviceWorker.getRegistration();r.waiting.postMessage({kind:'activate-update'});}")
+            wait_for_saved(page, """async()=>{
+              const r=await navigator.serviceWorker.getRegistration();
+              return r.active?.state==='activated'&&!r.waiting&&!(await caches.keys()).includes('gym-bro-shell-http-test-1');
+            }""")
+            page.reload()
+            page.wait_for_function("getComputedStyle(document.body).getPropertyValue('--pwa-update-test').trim()==='2'", timeout=5000)
+        finally:
+            page.close()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_mobile_editor_actions_and_long_dialog_titles_do_not_overflow(self):
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Edit Seated Row", exact=True).click()
+        for viewport in PHONE_VIEWPORTS:
+            self.phone_viewport(*viewport)
+            self.page.locator("dialog .dialog-actions").scroll_into_view_if_needed()
+            archive = self.page.get_by_role("button", name="Archive exercise", exact=True).bounding_box()
+            save = self.page.get_by_role("button", name="Save exercise", exact=True).bounding_box()
+            self.assertAlmostEqual(archive["x"], save["x"], delta=1)
+            self.assertAlmostEqual(archive["width"], save["width"], delta=1)
+            self.assertGreaterEqual(archive["height"], 44)
+            self.assertGreaterEqual(save["height"], 44)
+        name = "X" * 100
+        self.page.get_by_label("Exercise name", exact=True).fill(name)
+        self.page.get_by_role("button", name="Save exercise", exact=True).click()
+        self.state()
+        self.navigate("Overview")
+        self.page.get_by_role("button", name="Start a workout", exact=True).click()
+        self.page.get_by_role("button", name=f"Start {name}", exact=True).click()
+        for viewport in PHONE_VIEWPORTS:
+            width, height, top, bottom, side = viewport
+            self.phone_viewport(*viewport)
+            self.page.locator(".dialog-heading").scroll_into_view_if_needed()
+            close = self.page.get_by_role("button", name="Close dialog", exact=True).bounding_box()
+            self.assertGreaterEqual(close["width"], 44)
+            self.assertGreaterEqual(close["x"], side)
+            self.assertLessEqual(close["x"] + close["width"], width - side + 1)
+            self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+        self.assertIsNone(self.state()["active"])
 
     def test_discard_current_and_saved_workout_preserves_library_and_history(self):
         self.start(manual=True)
@@ -2251,9 +2386,11 @@ class WebKitTests(BrowserTests):
     browser_name = "webkit"
 
 if __name__ == "__main__":
-    server = subprocess.Popen([sys.executable, str(ROOT / "serve.py"), "--port", "8765"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([sys.executable, str(ROOT / "serve.py"), "--port", str(PORT)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(50):
+            if server.poll() is not None:
+                raise RuntimeError("Test server exited; refusing to use an unrelated server")
             try:
                 with urlopen(URL, timeout=1) as response:
                     if response.status == 200:
@@ -2262,6 +2399,10 @@ if __name__ == "__main__":
                 time.sleep(0.1)
         else:
             raise RuntimeError("Test server failed to start")
+        for asset in ["app.js", "styles.css", "store.js", "coach.js"]:
+            with urlopen(f"{URL}/{asset}", timeout=5) as response:
+                if response.read() != (ROOT / asset).read_bytes():
+                    raise RuntimeError(f"Test server is not serving this worktree's {asset}")
         unittest.main(verbosity=2)
     finally:
         server.terminate()
