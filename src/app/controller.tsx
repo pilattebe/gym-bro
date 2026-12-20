@@ -3,9 +3,10 @@ import { GROUPS } from "../domain/catalog";
 import type { WorkoutSession } from "../domain/model";
 import { chronological, localDate, migrate, recoverActive, validate } from "../domain/store";
 import { createCoachViews } from "../features/coach";
-import { createHistoryViews } from "../features/history";
+import { createHistoryViews } from "../features/exercise-history";
 import { createLibraryViews } from "../features/library";
-import { createOverviewViews } from "../features/overview";
+import { createSessionViews } from "../features/sessions";
+import { createProgressView } from "../features/progress";
 import { createSettingsViews } from "../features/settings";
 import { createWorkoutViews } from "../features/workout";
 import { AudioCues } from "../services/audio";
@@ -25,6 +26,7 @@ import { createHistoryController } from "./history-controller";
 import { createRenderingController } from "./rendering-controller";
 import { createRoutingController } from "./routing-controller";
 import { createSettingsController } from "./settings-controller";
+import { createSessionsController } from "./sessions-controller";
 import { createApplicationState } from "./state";
 import { createStorageController } from "./storage-controller";
 import { createWorkoutController } from "./workout-controller";
@@ -79,9 +81,10 @@ export async function startApplication(): Promise<() => void> {
       voiceWanted: runtime.voiceWanted,
     };
   }
-  const { stats, home, planPanel } = createOverviewViews(viewContext);
+  const { stats, home, planPanel, historyPage } = createSessionViews(viewContext);
+  const progressPage = createProgressView(viewContext);
   const { exerciseCard, exercisesPage, groupedLibrary } = createLibraryViews(viewContext);
-  const { sessionRow, historyPage, cadenceText, historyCoach } = createHistoryViews(viewContext);
+  const { sessionRow, cadenceText, historyCoach } = createHistoryViews(viewContext);
   const { livePage, setAdvice, nextExercisePanel } = createWorkoutViews(viewContext);
   const { coachPage } = createCoachViews(viewContext);
   const { settingsPage, toggle, voiceOptions } = createSettingsViews(viewContext);
@@ -143,6 +146,9 @@ export async function startApplication(): Promise<() => void> {
       heading,
       historyCoach,
       historyPage,
+      progressPage,
+      handleSessionAction,
+      queueSessionPlan,
       home,
       icon,
       importFile,
@@ -272,6 +278,7 @@ export async function startApplication(): Promise<() => void> {
   } = createCoachingController(appContext);
   const { openDialog, confirmAction } = createDialogsController(appContext);
   const { saveSettings } = createSettingsController(appContext);
+  const { handleSessionAction, queueSessionPlan } = createSessionsController(appContext);
   const savedRaw = loaded.raw;
   const coachJobs: Set<string> = new Set();
   const orientation = new OrientationGuard();
@@ -309,11 +316,15 @@ export async function startApplication(): Promise<() => void> {
     return active ? session()?.sets[active.setIndex] : undefined;
   };
   const availableExercises = () => runtime.data.exercises.filter((e) => !e.archived);
-  const todaySession = () =>
-    chronological(runtime.data.sessions).findLast(
+  const todaySession = () => {
+    const gym = runtime.data.gymSessions.find((gym) => gym.state === "active");
+    return chronological(runtime.data.sessions).findLast(
       (s) =>
-        s.completedAt && s.sets.length && (s.trainingDate || localDate(s.date)) === localDate(),
+        s.completedAt &&
+        s.sets.length &&
+        (gym ? s.gymSessionId === gym.id : (s.trainingDate || localDate(s.date)) === localDate()),
     );
+  };
   const savedProposals = () => runtime.data.conversation.flatMap((m) => m.suggestions || []);
   const pendingProposals = () => savedProposals().filter((s) => s.state === "pending");
   const betweenReps = () =>
@@ -384,7 +395,15 @@ export async function startApplication(): Promise<() => void> {
       </svg>
     );
   };
-  const pages: readonly string[] = ["home", "exercises", "history", "coach", "settings", "live"];
+  const pages: readonly string[] = [
+    "home",
+    "exercises",
+    "history",
+    "progress",
+    "coach",
+    "settings",
+    "live",
+  ];
   window.speechSynthesis?.addEventListener?.("voiceschanged", () => {
     const select = document.querySelector<HTMLElement>("#spoken-voice");
     if (select) views.mount(select, () => voiceOptions());

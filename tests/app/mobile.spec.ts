@@ -56,7 +56,10 @@ test("live_controls_no_scroll_portrait_landscape", async ({ app: self, baseURL }
       assert.ok(box.y >= top);
       assert.ok(box.x >= side);
       assert.ok(box.x + box.width <= width - side);
-      assert.ok(box.y + box.height <= height - bottom);
+      assert.ok(
+        box.y + box.height <= height - bottom,
+        `${name} exceeds the ${width}x${height} safe area: ${box.y + box.height} > ${height - bottom}`,
+      );
       assert.ok(box.height >= 44);
     }
     assert.ok(
@@ -101,7 +104,10 @@ test("manual_and_advice_controls_fit_mobile", async ({ app: self, baseURL }, tes
       assert.ok(box.y >= top);
       assert.ok(box.x >= side);
       assert.ok(box.x + box.width <= width - side);
-      assert.ok(box.y + box.height <= height - bottom);
+      assert.ok(
+        box.y + box.height <= height - bottom,
+        `${name} exceeds the ${width}x${height} safe area: ${box.y + box.height} > ${height - bottom}`,
+      );
       assert.ok(box.height >= 44);
     }
     assert.ok(

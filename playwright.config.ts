@@ -14,6 +14,7 @@ const command = (tool: string, ...args: string[]) =>
     "--permission",
     "--allow-fs-read=.",
     "--allow-fs-write=.tools",
+    "--allow-fs-write=.tools/*",
     "--allow-child-process",
     "tools/run.ts",
     tool,
@@ -31,6 +32,7 @@ export default defineConfig({
   reporter: "list",
   use: {
     ...phone,
+    headless: true,
     reducedMotion: "reduce",
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
@@ -41,13 +43,21 @@ export default defineConfig({
       name: browserName,
       testMatch: "**/app/*.spec.ts",
       grepInvert: /@offline/,
-      use: { browserName, baseURL: devURL },
+      use: {
+        browserName,
+        baseURL: devURL,
+        ...(browserName === "chromium" ? { launchOptions: { args: ["--mute-audio"] } } : {}),
+      },
     })),
     ...(["chromium", "webkit"] as const).map((browserName) => ({
       name: `offline-${browserName}`,
       testMatch: /offline\.spec\.ts$/,
       grep: /@offline/,
-      use: { browserName, baseURL: previewURL },
+      use: {
+        browserName,
+        baseURL: previewURL,
+        ...(browserName === "chromium" ? { launchOptions: { args: ["--mute-audio"] } } : {}),
+      },
     })),
     ...(hardware
       ? [

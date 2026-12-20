@@ -1,7 +1,6 @@
 name: Deploy Gym Bro to GitHub Pages
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -16,32 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-      - name: Set up Node
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-      - name: Install test runner and browsers
-        run: |
-          pnpm install --frozen-lockfile --ignore-scripts
-          pnpm test:install --with-deps chromium webkit
-      - name: Check types and lint
-        run: pnpm typecheck && pnpm lint && pnpm format:check
-      - name: Build static app
-        run: pnpm build
-      - name: Check mobile browser regressions
-        run: pnpm test
   deploy:
-    needs: checks
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

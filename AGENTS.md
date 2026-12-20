@@ -40,6 +40,19 @@ safe for existing users and concurrent developers.
 
 ## Data and offline guarantees
 
+- Gym sessions are first-class visits with ordered exercise blocks. Keep
+  `gymSessions` and `templates` in durable metadata; individual workout records
+  link to their visit and block. `plan` and `planSession` are compatibility mirrors,
+  not a second independent queue.
+- Allow only one active gym session. Weekly session counts mean completed visits
+  with recorded reps, not individual exercises. Do not guess that unlinked legacy
+  workouts on the same date belonged to one visit.
+- Queue independent copies of templates. Template edits must never change queued
+  sessions or recorded exercise blocks.
+- Compare progress only within one exercise at matching loads, targets, and
+  per-rep machine settings; do not aggregate different machines into a strength
+  trend.
+
 - Preserve compatibility with the existing `gym-bro` IndexedDB database and
   version-1 `gym-bro-v1` backups.
 - A load belongs to a set. Reps contain their timing, source, and machine
@@ -55,6 +68,9 @@ safe for existing users and concurrent developers.
 ## Working with other developers
 
 - Work in an isolated Git worktree when requested.
+- After verification, commit completed changes, merge them into `main`, and push
+  promptly so the user can test the deployed app. Confirm the Pages deployment;
+  do not leave completed work unpublished on a feature branch.
 - Never reset, overwrite, or commit another developer's uncommitted work.
 - For cross-branch migrations, inventory branches and working-tree changes
   before implementation and again before completion.
@@ -89,6 +105,13 @@ new lifecycle-script requirement must be inspected and approved explicitly.
 
 Use the named pnpm scripts in `package.json`. Keep shell commands short and
 single-purpose; use repository tools for reusable or complex automation.
+
+Keep browser checks headless and silent. Preserve the silent audio and speech
+fixtures, and do not launch headed browsers or audible hardware checks.
+
+GitHub Actions is deployment-only: build and publish the site to GitHub Pages.
+Do not add CI test jobs, browser installation, or pull-request checks. Run
+Playwright and the verification gate locally.
 
 Before completing a code change, run the smallest relevant checks, then resolve
 failures rather than suppressing them. The migration's completion gate is:

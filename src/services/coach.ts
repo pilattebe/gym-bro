@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AppData, CoachResult, Exercise } from "../domain/model";
 import { bounds, chronological, localDate, recap } from "../domain/store";
 import { parseCoachResult } from "../domain/validation";
+import { exerciseProgress } from "../domain/progress";
 
 export const MODEL = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
 export const MODEL_F16 = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
@@ -104,6 +105,7 @@ export function boundedMessages(messages: Message[], maxTokens: number): Message
       const fits = () => byteTokens(JSON.stringify(compact)) <= limit;
       for (const key of [
         "eligibleIndices",
+        "session",
         "active",
         "limits",
         "exerciseColumns",
@@ -304,7 +306,18 @@ export function suggestedSets(data: AppData, id: string): number {
 }
 export function promptContext(data: AppData) {
   data = { ...data, sessions: chronological(data.sessions) };
+  const gym = data.gymSessions.find((gym) => gym.state === "active");
   return {
+    session: gym
+      ? {
+          name: gym.name,
+          startedAt: gym.startedAt,
+          exercises: gym.exercises.map((item) => ({
+            exerciseIndex: data.exercises.findIndex((exercise) => exercise.id === item.exerciseId),
+            state: item.state,
+          })),
+        }
+      : null,
     goals: data.settings.goals,
     instructions: data.settings.instructions,
     active: data.active
@@ -457,15 +470,16 @@ export function promptContext(data: AppData) {
 export function nextExerciseOptions(data: AppData) {
   data = { ...data, sessions: chronological(data.sessions) };
   const today = localDate();
+  const gym = data.gymSessions.find((gym) => gym.state === "active");
+  const inSession = (session: AppData["sessions"][number]) =>
+    gym
+      ? session.gymSessionId === gym.id
+      : (session.trainingDate || localDate(session.date)) === today;
   const completed = new Set(
-    data.sessions
-      .filter((s) => s.completedAt && (s.trainingDate || localDate(s.date)) === today)
-      .map((s) => s.exerciseId),
+    data.sessions.filter((s) => s.completedAt && inSession(s)).map((s) => s.exerciseId),
   );
   const activeId = data.sessions.find((s) => s.id === data.active?.sessionId)?.exerciseId;
-  const latest = data.sessions.findLast(
-    (s) => s.completedAt && (s.trainingDate || localDate(s.date)) === today,
-  );
+  const latest = data.sessions.findLast((s) => s.completedAt && inSession(s));
   const declined = new Set(
     data.conversation.flatMap((m) =>
       (m.suggestions || []).flatMap((s) =>
@@ -480,23 +494,25 @@ export function nextExerciseOptions(data: AppData) {
   const available = data.exercises.filter(
     (e) => !e.archived && !completed.has(e.id) && e.id !== activeId && !declined.has(e.id),
   );
-  if (data.planSession?.completedAt) return { candidates: [], planned: true };
-  const planned = data.plan.find(
-    (item) =>
-      (item.state || "pending") === "pending" &&
-      (data.planSession
-        ? data.exercises.some(
-            (e) =>
-              e.id === item.exerciseId && !e.archived && e.id !== activeId && !declined.has(e.id),
-          )
-        : available.some((e) => e.id === item.exerciseId)),
-  );
-  if (planned)
-    return {
-      candidates: [data.exercises.findIndex((e) => e.id === planned.exerciseId)],
-      planned: true,
-    };
-  if (data.planSession || data.plan.length) return { candidates: [], planned: true };
+  if (gym?.planned !== false) {
+    if (data.planSession?.completedAt) return { candidates: [], planned: true };
+    const planned = data.plan.find(
+      (item) =>
+        (item.state || "pending") === "pending" &&
+        (data.planSession
+          ? data.exercises.some(
+              (e) =>
+                e.id === item.exerciseId && !e.archived && e.id !== activeId && !declined.has(e.id),
+            )
+          : available.some((e) => e.id === item.exerciseId)),
+    );
+    if (planned)
+      return {
+        candidates: [data.exercises.findIndex((e) => e.id === planned.exerciseId)],
+        planned: true,
+      };
+    if (data.planSession || data.plan.length) return { candidates: [], planned: true };
+  }
   const trained = new Set(
     data.exercises.filter((e) => completed.has(e.id) || e.id === activeId).map((e) => e.group),
   );
@@ -839,12 +855,14 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
       return {
         message:
           "I can help plan a session, review your progress or last set, explain assisted-machine loads, or suggest an exercise. I use your saved workout data and won't change a workout unless you accept a suggestion.",
+        savedData: true,
         suggestions: [],
       };
     if (/(?:explain|what|how).*assist|assist.*(?:mean|work|easier|harder)/i.test(message))
       return {
         message:
           "On Assisted Dip and Assisted Pull-Up, the displayed kilograms are assistance. More assistance makes the exercise easier; less makes it harder. Use the increment shown on the machine.",
+        savedData: true,
         suggestions: [],
       };
     if (
@@ -865,21 +883,20 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         return {
           message:
             "No completed sets yet. Start an exercise and save it first; then I can compare recorded loads, reps and target consistency.",
+          savedData: true,
           suggestions: [],
         };
       const latest = completed.at(-1);
       if (!latest) throw new Error("The completed workout no longer exists.");
       const e = data.exercises.find((e) => e.id === latest.exerciseId);
       const met = sets.filter((s) => s.reps.length >= s.target).length;
-      const previous = completed
-        .slice(0, -1)
-        .findLast((s) => s.exerciseId === latest.exerciseId && s.sets.length);
-      const last = latest.sets.at(-1),
-        before = previous?.sets.at(-1);
+      const progress = exerciseProgress(data, latest.exerciseId);
+      const last = progress.latest?.set,
+        before = progress.previous?.set;
       const comparison =
         last && before
-          ? ` Last set compared with the previous ${e?.name || "exercise"}: ${last.reps.length} vs ${before.reps.length} reps, ${last.load} vs ${before.load} kg${e?.assisted ? " assistance (less is harder)" : ""}.`
-          : " Save another completed session of this exercise to establish a comparison.";
+          ? ` Same ${e?.name || "exercise"}, load, target, and machine settings: ${last.reps.length} vs ${before.reps.length} reps at ${last.load} kg${e?.assisted ? " assistance (less is harder)" : ""}. Set effort: ${last.effort ?? "not recorded"} vs ${before.effort ?? "not recorded"}.`
+          : " No comparable earlier workout at the same load, target, and machine settings yet.";
       return {
         message: `${completed.length} completed exercises, ${sets.length} sets, ${sets.reduce((n, s) => n + s.reps.length, 0)} reps. Target reached in ${met}/${sets.length} sets (${Math.round((met / sets.length) * 100)}%). Latest: ${e?.name || "saved exercise"}, last ${Math.min(5, latest.sets.length)} sets: ${latest.sets
           .slice(-5)
@@ -888,6 +905,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
             "; ",
           )}.${latest.difficulty ? ` Difficulty: ${latest.difficulty}/10.` : ""}${comparison} Recorded results are not a measurement of strength or movement quality.`,
         suggestions: [],
+        savedData: true,
       };
     }
     if (/\b(last set|load|weight)\b/i.test(message) && !/\b(plan|routine)\b/i.test(message)) {
@@ -1088,7 +1106,8 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
       if (saved.setup && JSON.stringify(saved.setup) === JSON.stringify(fresh.setup))
         return { ...fresh, message: saved.message, savedData: saved.status === "unavailable" };
     }
-    if (!candidates.length) return nextExerciseAdvice(data, -1, planned, sessionId);
+    if (!candidates.length)
+      return { ...nextExerciseAdvice(data, -1, planned, sessionId), savedData: true };
     if (!this.engine) {
       const result = nextExerciseAdvice(data, candidates[0]!, planned, sessionId);
       return {

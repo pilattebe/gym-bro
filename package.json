@@ -9,17 +9,17 @@
     "pnpm": ">=10.32.1 <11"
   },
   "scripts": {
-    "dev": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts dev",
-    "build": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts build",
-    "preview": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts preview",
-    "typecheck": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts typecheck",
-    "lint": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts lint",
-    "format": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts format",
-    "format:check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts format:check",
-    "test": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts test",
-    "test:ui": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts test --ui",
-    "test:install": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts browser-install",
-    "check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-child-process tools/run.ts check"
+    "dev": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts dev",
+    "build": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts build",
+    "preview": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts preview",
+    "typecheck": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts typecheck",
+    "lint": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts lint",
+    "format": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts format",
+    "format:check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts format:check",
+    "test": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts test",
+    "test:ui": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts test --ui",
+    "test:install": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts browser-install",
+    "check": "node --permission --allow-fs-read=. --allow-fs-write=.tools --allow-fs-write=.tools/* --allow-child-process tools/run.ts check"
   },
   "dependencies": {
     "@mlc-ai/web-llm": "0.2.84",

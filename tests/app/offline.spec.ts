@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { expect, test, truthy } from "../fixtures/app.js";
+import { expect, test, truthy, waitForSaved } from "../fixtures/app.js";
 import { evaluateBrowser } from "../fixtures/browser.js";
 
 test("offline_shell_and_no_app_uploads @offline", async ({ app: self, baseURL }) => {
@@ -28,4 +28,21 @@ test("offline_shell_and_no_app_uploads @offline", async ({ app: self, baseURL })
     ),
   );
   await self.context.setOffline(false);
+});
+test("queued sessions survive a production offline reload @offline", async ({ app }) => {
+  await app.page.reload();
+  await app.page.waitForFunction("navigator.serviceWorker.controller !== null");
+  await app.page.getByRole("button", { name: "Plan a session", exact: true }).click();
+  await app.page.getByLabel("Session name").fill("Offline visit");
+  await app.page.getByRole("button", { name: "Queue session", exact: true }).click();
+  await waitForSaved(
+    app.page,
+    "async()=> (await savedState()).gymSessions.some(g=>g.name==='Offline visit')",
+  );
+  await app.context.setOffline(true);
+  await app.page.reload();
+  await expect(app.page.locator(".gym-session")).toContainText("Offline visit");
+  await app.page.getByRole("button", { name: "Start session", exact: true }).click();
+  assert.equal((await app.state()).gymSessions[0]?.state, "active");
+  await app.context.setOffline(false);
 });

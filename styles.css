@@ -2894,3 +2894,52 @@ dialog .eyebrow {
     min-height: 44px;
   }
 }
+.session-stack {
+  display: grid;
+  gap: 18px;
+}
+.session-section {
+  margin-top: 28px;
+}
+.session-intro {
+  margin-bottom: 24px;
+}
+.session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.session-actions > button {
+  min-height: 44px;
+}
+.session-exercises,
+.session-editor-list {
+  padding-left: 24px;
+}
+.session-exercises > li,
+.session-editor-list > li {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.gym-session,
+.gym-session h2,
+.gym-session strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.session-editor-list select {
+  width: 100%;
+}
+@media (max-width: 760px) {
+  .mobile-nav .nav-item {
+    min-width: 0;
+  }
+  .gym-session .section-heading {
+    flex-wrap: wrap;
+  }
+  .session-editor-list {
+    padding-left: 18px;
+  }
+}

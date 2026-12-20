@@ -1,7 +1,8 @@
 import type { AppData, LoadResult } from "../domain/model";
 import type { InstallPromptEvent, SpeechRecognitionInstance } from "../services/browser-types";
 
-export type PageName = "home" | "exercises" | "history" | "coach" | "settings" | "live";
+export type PageName =
+  "home" | "exercises" | "history" | "progress" | "coach" | "settings" | "live";
 
 export interface ApplicationState {
   data: AppData;

@@ -168,9 +168,23 @@ export function createWorkoutViews(context: () => ViewContext) {
     const sets = session()?.sets || [];
     const set = [...sets].reverse().find((s) => s.coach);
     if (!set?.coach) return "";
+    const suggestion = set.coach.suggestions.find((suggestion) => suggestion.state === "pending");
+    const summary = set.coach.message.split(/(?<=[.!?])\s+/)[0] || set.coach.message;
     return (
       <div class={"set-advice"}>
-        <p>{escape(set.coach.message)}</p>
+        <p>
+          <strong>
+            {set.coach.savedData || set.coach.status === "unavailable"
+              ? "Saved data: "
+              : set.coach.status === "pending"
+                ? "Preparing: "
+                : "Model: "}
+          </strong>
+          {escape(summary.length > 120 ? `${summary.slice(0, 117)}...` : summary)}
+          {suggestion && "value" in suggestion
+            ? ` ${suggestion.type === "target" ? "Target reps" : suggestion.type}: ${suggestion.value}${suggestion.type === "load" ? " kg" : suggestion.type === "rest" ? "s" : ""}.`
+            : ""}
+        </p>
         {set.coach.suggestions
           .filter((s) => s.state === "pending")
           .map((s) => (
@@ -206,6 +220,13 @@ export function createWorkoutViews(context: () => ViewContext) {
       <div data-next-exercise={s.id}>
         {next ? (
           <section class={"suggestion next-exercise"}>
+            <span class="badge">
+              {next.status === "pending"
+                ? "Preparing advice"
+                : next.status === "unavailable"
+                  ? "Saved workout data"
+                  : "On-device model"}
+            </span>
             <h3>{"Next exercise"}</h3>
             <p role={"status"}>{escape(next.message)}</p>
             {eligible ? (

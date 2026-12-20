@@ -72,7 +72,15 @@ export function createCoachViews(context: () => ViewContext) {
                 {data.conversation.length ? (
                   data.conversation.slice(-30).map((m) => (
                     <div class={"" + "message " + m.role}>
-                      <span>{m.role === "user" ? "YOU" : "COACH"}</span>
+                      <span>
+                        {m.role === "user"
+                          ? "YOU"
+                          : m.source === "saved-data"
+                            ? "SAVED WORKOUT DATA"
+                            : m.source === "model"
+                              ? "ON-DEVICE MODEL"
+                              : "COACH"}
+                      </span>
                       <p>{escape(m.content)}</p>
                     </div>
                   ))

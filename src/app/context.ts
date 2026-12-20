@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import type {
   Exercise,
+  ExercisePlanItem,
+  GymSession,
   MachinePosition,
   PlanItem,
   Proposal,
@@ -22,6 +24,8 @@ export interface NavigateOptions {
 }
 export type DialogSubmit = (data: FormData, form: HTMLFormElement) => void | Promise<void>;
 export interface AppCommands {
+  handleSessionAction: (action: string, button: HTMLElement) => boolean;
+  queueSessionPlan: (items: ExercisePlanItem[], name?: string) => GymSession;
   notify: (message: string) => void;
   offerUndo: (message: string, restore: () => boolean | void) => void;
   save: (invalidate?: boolean, scope?: string | null | undefined) => Promise<boolean>;
@@ -137,6 +141,7 @@ export interface AppContext extends AppCommands {
   groupedLibrary: ViewContext["groupedLibrary"];
   sessionRow: ViewContext["sessionRow"];
   historyPage: () => JSX.Element;
+  progressPage: () => JSX.Element;
   cadenceText: ViewContext["cadenceText"];
   historyCoach: ViewContext["historyCoach"];
   livePage: () => JSX.Element;

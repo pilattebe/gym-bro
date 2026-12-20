@@ -58,6 +58,24 @@ const status = z.enum(["pending", "ready", "unavailable"]);
 const phase = z.enum(["tracking", "paused", "rest", "ready"]);
 const mode = z.enum(["auto", "manual"]);
 const date = z.string().refine((v) => Number.isFinite(Date.parse(v)));
+const calendarDate = z
+  .string()
+  .refine(
+    (value) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(value).toISOString().slice(0, 10) === value,
+  );
+const sessionExercise = z.object({
+  ...setup,
+  id,
+  exerciseId: id,
+  state: z.enum(["pending", "active", "completed", "skipped"]),
+});
+const sessionExercises = z
+  .array(sessionExercise)
+  .max(20)
+  .refine((items) => new Set(items.map((item) => item.id)).size === items.length);
 const schema = z.looseObject({
   version: z.literal(1),
   catalogVersion: z.number().default(0),
@@ -94,6 +112,8 @@ const schema = z.looseObject({
         targetSets: z.number().optional(),
         planId: id.optional(),
         planItemId: id.optional(),
+        gymSessionId: id.optional(),
+        gymExerciseId: id.optional(),
         difficulty: z.number().optional(),
         nextExercise: z
           .object({
@@ -144,6 +164,34 @@ const schema = z.looseObject({
       }),
     )
     .max(10000),
+  gymSessions: z
+    .array(
+      z.object({
+        id,
+        name: z.string().trim().min(1).max(100),
+        planned: z.boolean().default(true),
+        proposalId: id.optional(),
+        plannedDate: calendarDate.nullable(),
+        trainingDate: calendarDate.optional(),
+        createdAt: date,
+        startedAt: date.nullable(),
+        completedAt: date.nullable(),
+        state: z.enum(["pending", "active", "completed", "skipped"]),
+        exercises: sessionExercises,
+      }),
+    )
+    .max(10000)
+    .default([]),
+  templates: z
+    .array(
+      z.object({
+        id,
+        name: z.string().trim().min(1).max(100),
+        exercises: sessionExercises,
+      }),
+    )
+    .max(500)
+    .default([]),
   plan: z.array(planItem).max(20),
   planSession: z.object({ id, proposalId: id.optional(), completedAt: date.nullable() }).nullish(),
   active: z
@@ -199,6 +247,7 @@ const schema = z.looseObject({
         content: z.string().max(20000),
         date,
         suggestions: z.array(proposal).max(20).optional(),
+        source: z.enum(["saved-data", "model"]).optional(),
       }),
     )
     .max(2000),

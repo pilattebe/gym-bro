@@ -6,9 +6,10 @@ export function createRenderingController(
   function nav(): JSX.Element[] {
     const { icon, state: runtime } = context();
     return [
-      ["home", "grid", "Overview"],
+      ["home", "grid", "Sessions"],
       ["exercises", "bar", "Exercises"],
       ["history", "history", "History"],
+      ["progress", "bar", "Progress"],
       ["coach", "spark", "Coach"],
       ["settings", "settings", "Settings"],
     ].map(([id, glyph, label]) => (
@@ -33,6 +34,7 @@ export function createRenderingController(
       escape,
       exercisesPage,
       historyPage,
+      progressPage,
       home,
       icon,
       livePage,
@@ -52,7 +54,7 @@ export function createRenderingController(
     views.mount(app, () => (
       <>
         <aside class={"sidebar"}>
-          <a class={"brand"} href={"#/home"} data-page={"home"} aria-label={"Gym Bro overview"}>
+          <a class={"brand"} href={"#/home"} data-page={"home"} aria-label={"Gym Bro sessions"}>
             {icon("bar")}
             <span>
               {"gym"}
@@ -69,13 +71,13 @@ export function createRenderingController(
               {icon("lock")}
               <span>{"Data stays on this device."}</span>
             </div>
-            <span class={"version"}>{"GYM BRO / V1.0"}</span>
+            <span class={"version"}>{"GYM BRO / V2.0"}</span>
           </div>
         </aside>
         {"\n    "}
         <div class={"workspace"}>
           <header class={"topbar"}>
-            <a class={"mobile-brand"} href={"#/home"} data-page={"home"}>
+            <a class={"mobile-brand"} href={"#/home"} data-page={"home"} aria-label="Your sessions">
               {"gymbro"}
               <b>{"."}</b>
             </a>
@@ -127,11 +129,13 @@ export function createRenderingController(
                 ? exercisesPage()
                 : runtime.page === "history"
                   ? historyPage()
-                  : runtime.page === "coach"
-                    ? coachPage()
-                    : runtime.page === "settings"
-                      ? settingsPage()
-                      : livePage()}
+                  : runtime.page === "progress"
+                    ? progressPage()
+                    : runtime.page === "coach"
+                      ? coachPage()
+                      : runtime.page === "settings"
+                        ? settingsPage()
+                        : livePage()}
           </main>
           {"\n      "}
           <footer class={"footer"}>

@@ -1,4 +1,5 @@
 import type { Exercise, MachinePosition, WorkoutSession } from "../domain/model";
+import { attachWorkout } from "../domain/sessions";
 import { chronological, localDate, makeSet, uid } from "../domain/store";
 import type { AppContext } from "./context";
 export function createExercisesController(
@@ -400,6 +401,11 @@ export function createExercisesController(
           completedAt: null,
           sets: [makeSet(values)],
         };
+        try {
+          attachWorkout(runtime.data, s, plan);
+        } catch (error) {
+          return notify(error instanceof Error ? error.message : "The session could not start.");
+        }
         runtime.data.sessions.push(s);
         runtime.data.active = {
           sessionId: s.id,
@@ -417,16 +423,6 @@ export function createExercisesController(
           positions: structuredClone(e.positions),
           ...values,
         };
-        if (plan) {
-          runtime.data.planSession ??= {
-            id: uid(),
-            completedAt: null,
-          };
-          plan.id ??= uid();
-          plan.state = "active";
-          s.planId = runtime.data.planSession.id;
-          s.planItemId = plan.id;
-        }
         dialog.close();
         save();
         navigate("live");

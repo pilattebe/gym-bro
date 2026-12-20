@@ -79,6 +79,7 @@ test("coach_plan_requires_explicit_acceptance", async ({ app: self, baseURL }) =
   await self.page.getByRole("button", { name: "Accept plan", exact: true }).click();
   assert.deepStrictEqual(required((await self.state()).plan[0]).sets, 3);
   assert.equal((await self.state()).active ?? null, null);
+  await self.page.getByRole("button", { name: "Start session", exact: true }).click();
   await self.page.getByRole("button", { name: "Set up", exact: false }).click();
   await expect(self.page.getByLabel("Target reps", { exact: true })).toHaveValue("8");
   await expect(self.page.getByLabel("Starting load (kg)", { exact: true })).toHaveValue("30");
@@ -446,7 +447,10 @@ test("next_exercise_after_finish_plan_accept_and_alternative", async ({ app: sel
     "ready",
   );
   assert.equal((await self.state()).active ?? null, null);
-  await self.page.getByRole("button", { name: "Set up Lat Pulldown", exact: true }).click();
+  await self.page
+    .locator("dialog")
+    .getByRole("button", { name: "Set up Lat Pulldown", exact: true })
+    .click();
   await expect(self.page.getByLabel("Starting load (kg)", { exact: true })).toHaveValue("40.8");
   await expect(self.page.getByLabel("Target reps", { exact: true })).toHaveValue("8");
   assert.deepStrictEqual(
@@ -459,7 +463,10 @@ test("next_exercise_after_finish_plan_accept_and_alternative", async ({ app: sel
   await self.navigate("History");
   await self.page.locator('[data-action="session"]').first().click();
   await expect(self.page.locator("dialog .next-exercise")).toContainText("You accepted");
-  await self.page.getByRole("button", { name: "Choose another exercise" }).click();
+  await self.page
+    .locator("dialog")
+    .getByRole("button", { name: "Choose another exercise" })
+    .click();
   assert.deepStrictEqual(
     required(required((await self.state()).sessions[0]).nextExercise).response,
     "declined",
@@ -488,6 +495,7 @@ test("accepted_plan_keeps_last_item_and_finishes_explicitly", async ({ app: self
   assert.deepStrictEqual(active.plan.length, 1);
   assert.deepStrictEqual(required(active.plan[0]).state, "active");
   assert.deepStrictEqual(required(active.sessions[0]).planId, required(accepted.planSession).id);
+  assert.equal(active.planSession?.proposalId, accepted.planSession?.proposalId);
   assert.deepStrictEqual(required(active.sessions[0]).planItemId, required(accepted.plan[0]).id);
   await self.page.getByRole("button", { name: "UP", exact: true }).click();
   await self.page.getByRole("button", { name: "DOWN", exact: true }).click();
@@ -505,13 +513,16 @@ test("accepted_plan_keeps_last_item_and_finishes_explicitly", async ({ app: self
     required((await self.state()).planSession).id,
     required(accepted.planSession).id,
   );
-  await expect(self.page.locator(".plan-panel")).toContainText("1/1 DONE");
-  await self.page.getByRole("button", { name: "Finish session plan", exact: true }).click();
+  await expect(self.page.locator(".gym-session")).toContainText("1/1 exercises completed");
+  await self.page.getByRole("button", { name: "Finish session", exact: true }).click();
   await self.page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(required((await self.state()).planSession).completedAt ?? null, null);
-  await self.page.getByRole("button", { name: "Finish session plan", exact: true }).click();
-  await self.page.getByRole("button", { name: "Finish plan", exact: true }).click();
-  await expect(self.page.locator(".plan-panel")).toContainText("Session plan complete");
+  await self.page.getByRole("button", { name: "Finish session", exact: true }).click();
+  await self.page
+    .locator("dialog")
+    .getByRole("button", { name: "Finish session", exact: true })
+    .click();
+  await expect(self.page.locator(".gym-session")).toContainText("completed");
   await self.page.reload();
   assert.notEqual(required((await self.state()).planSession).completedAt ?? null, null);
   const result = await evaluateBrowser<{
@@ -550,8 +561,11 @@ test("plan_discard_restores_pending_and_completion_skips_remaining", async ({
   assert.deepStrictEqual(required((await self.state()).plan[0]).state, "pending");
   assert.deepStrictEqual((await self.state()).sessions, []);
   await self.navigate("Overview");
-  await self.page.getByRole("button", { name: "Finish session plan", exact: true }).click();
-  await self.page.getByRole("button", { name: "Finish plan", exact: true }).click();
+  await self.page.getByRole("button", { name: "Finish session", exact: true }).click();
+  await self.page
+    .locator("dialog")
+    .getByRole("button", { name: "Finish session", exact: true })
+    .click();
   assert.deepStrictEqual(
     await (async () => {
       const __collected = [];

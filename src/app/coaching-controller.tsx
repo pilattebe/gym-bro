@@ -385,6 +385,7 @@ export function createCoachingController(
         runtime.data.conversation.push({
           role: "assistant",
           content: result.message,
+          source: result.savedData ? "saved-data" : "model",
           date: new Date().toISOString(),
           suggestions: proposals,
         });
@@ -509,8 +510,8 @@ export function createCoachingController(
       recordProposalDecision,
       render,
       save,
-      session,
       setup,
+      queueSessionPlan,
       state: runtime,
     } = context();
     const s = pendingProposals()[index];
@@ -535,27 +536,14 @@ export function createCoachingController(
         runtime.data.plan.findIndex((i) => i.exerciseId === s.exerciseId && i.state === "pending"),
       );
     } else if (s.type === "plan") {
-      if (
-        runtime.data.planSession &&
-        session()?.planId === runtime.data.planSession.id &&
-        runtime.data.active
-      )
-        return notify("Finish your current exercise before replacing its session plan.");
       confirmAction(
         "Accept this session plan?",
-        "This replaces the accepted plan with the proposed exercise order, sets, targets, loads, and rest. It will not start a workout or change an active set. You can edit each setup before starting.",
+        "This adds the proposed exercises to your upcoming sessions. It will not start a workout or change recorded sets. You can edit the session before starting.",
         "Accept plan",
         () => {
-          runtime.data.plan = structuredClone(s.items).map((i) => ({
-            ...i,
-            id: uid(),
-            state: "pending" as const,
-          }));
-          runtime.data.planSession = {
-            id: uid(),
-            proposalId: s.id,
-            completedAt: null,
-          };
+          const gym = queueSessionPlan(s.items);
+          gym.proposalId = s.id;
+          if (runtime.data.planSession?.id === gym.id) runtime.data.planSession.proposalId = s.id;
           recordProposalDecision(
             s,
             "accepted",

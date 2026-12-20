@@ -50,6 +50,9 @@ export function createDataController(
     state: NonNullable<PlanItem["state"]>,
   ): void {
     const { state: runtime } = context();
+    const gym = runtime.data.gymSessions.find((gym) => gym.id === s?.gymSessionId);
+    const block = gym?.exercises.find((item) => item.id === s?.gymExerciseId);
+    if (block) block.state = gym?.state === "completed" && state === "pending" ? "skipped" : state;
     if (!s || !runtime.data.planSession || s.planId !== runtime.data.planSession.id) return;
     const item = runtime.data.plan.find(
       (i) => i.id === s.planItemId && i.exerciseId === s.exerciseId,
@@ -71,6 +74,16 @@ export function createDataController(
         for (const item of runtime.data.plan)
           if (item.state === "pending" || item.state === "active") item.state = "skipped";
         runtime.data.planSession.completedAt = new Date().toISOString();
+        const gym = runtime.data.gymSessions.find((gym) => gym.id === runtime.data.planSession?.id);
+        if (gym) {
+          gym.exercises = runtime.data.plan.map((item) => ({
+            ...item,
+            id: item.id!,
+            state: item.state || "skipped",
+          }));
+          gym.state = "completed";
+          gym.completedAt = runtime.data.planSession.completedAt;
+        }
         runtime.data.conversation.push({
           role: "user",
           date: runtime.data.planSession.completedAt,

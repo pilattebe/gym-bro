@@ -28,6 +28,7 @@ export function bindEvents(context: () => AppContext) {
     finishSet,
     finishWorkout,
     groupedLibrary,
+    handleSessionAction,
     icon,
     importFile,
     leaveForRest,
@@ -103,6 +104,7 @@ export function bindEvents(context: () => AppContext) {
         return;
       }
       const { action, id } = button.dataset;
+      if (action && handleSessionAction(action, button)) return;
       switch (action) {
         case "close-dialog":
           dialog.close();
@@ -264,6 +266,8 @@ export function bindEvents(context: () => AppContext) {
               }
               runtime.data.exercises = runtime.data.exercises.filter((e) => e.id !== id);
               runtime.data.sessions = runtime.data.sessions.filter((s) => s.exerciseId !== id);
+              for (const record of [...runtime.data.gymSessions, ...runtime.data.templates])
+                record.exercises = record.exercises.filter((item) => item.exerciseId !== id);
               runtime.data.plan = runtime.data.plan.filter((i) => i.exerciseId !== id);
               for (const s of runtime.data.sessions) {
                 if (s.nextExercise?.exerciseId === id) delete s.nextExercise;
@@ -471,6 +475,9 @@ export function bindEvents(context: () => AppContext) {
               audio.stop();
               runtime.wakeLock?.release();
               runtime.data.sessions = [];
+              runtime.data.gymSessions = runtime.data.gymSessions.filter(
+                (gym) => gym.state === "pending",
+              );
               runtime.data.active = null;
               runtime.data.plan = [];
               runtime.data.planSession = null;

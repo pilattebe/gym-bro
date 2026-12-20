@@ -110,7 +110,10 @@ export class AppHarness {
         "!location.hash.includes('session=') && !location.hash.includes('setup=')",
       );
     }
-    await this.page.locator(".mobile-nav").getByRole("button", { name, exact: true }).click();
+    await this.page
+      .locator(".mobile-nav")
+      .getByRole("button", { name: name === "Overview" ? "Sessions" : name, exact: true })
+      .click();
   }
 
   async phoneViewport(

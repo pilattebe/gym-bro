@@ -115,6 +115,8 @@ export interface WorkoutSession {
   targetSets?: number;
   planId?: string;
   planItemId?: string;
+  gymSessionId?: string;
+  gymExerciseId?: string;
   difficulty?: number;
   nextExercise?: NextExerciseRecommendation;
 }
@@ -140,6 +142,30 @@ export interface ActiveWorkout {
   restCuePlayed?: boolean;
   nextLoad?: number;
 }
+export type SessionState = "pending" | "active" | "completed" | "skipped";
+export interface SessionExercise extends ExerciseSetup {
+  id: string;
+  exerciseId: string;
+  state: SessionState;
+}
+export interface GymSession {
+  id: string;
+  name: string;
+  planned: boolean;
+  proposalId?: string;
+  plannedDate: string | null;
+  trainingDate?: string;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  state: SessionState;
+  exercises: SessionExercise[];
+}
+export interface SessionTemplate {
+  id: string;
+  name: string;
+  exercises: SessionExercise[];
+}
 export interface Settings {
   muted: boolean;
   volume: number;
@@ -163,12 +189,15 @@ export interface ConversationMessage {
   content: string;
   date: string;
   suggestions?: Proposal[];
+  source?: "saved-data" | "model";
 }
 export interface AppData {
   version: 1;
   catalogVersion: number;
   exercises: Exercise[];
   sessions: WorkoutSession[];
+  gymSessions: GymSession[];
+  templates: SessionTemplate[];
   active: ActiveWorkout | null;
   conversation: ConversationMessage[];
   plan: ExercisePlanItem[];

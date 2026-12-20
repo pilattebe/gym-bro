@@ -2,7 +2,7 @@
 
 A local-first, mobile workout tracker built with **SolidJS 2**, strict
 **TypeScript/TSX**, Vite, and **TypeScript Playwright**. Workouts, exercise
-settings, plans, and conversations stay in IndexedDB. Raw sensor samples are
+settings, queued gym sessions, templates, and conversations stay in IndexedDB. Raw sensor samples are
 never persisted. The production app installs as a PWA and works offline.
 
 ## Development
@@ -40,18 +40,21 @@ pnpm test
 `pnpm check` runs that complete gate. `pnpm format` applies formatting.
 `pnpm preview` serves an existing production build.
 
+Browser tests run headless. Fixtures silence audio output and speech; Chromium
+also starts with `--mute-audio`.
+
 ## Architecture
 
-| Directory      | Responsibility                                                                       |
-| -------------- | ------------------------------------------------------------------------------------ |
-| `src/domain`   | Durable contracts, validated backups, migrations, catalog, and pure workout policies |
-| `src/services` | IndexedDB, motion detection, audio, speech, and the local coach                      |
-| `src/app`      | Explicit runtime state, lifecycle, navigation, and responsibility-based controllers  |
-| `src/features` | Solid TSX views for overview, library, history, workouts, coach, and settings        |
-| `src/ui`       | Shared view contracts, components, and owned render roots                            |
-| `public`       | Public installation assets and the Pages custom domain                               |
-| `tools`        | Named permission-enforced commands and production/offline packaging                  |
-| `tests`        | Typed Playwright fixtures, browser regressions, and build-artifact checks            |
+| Directory      | Responsibility                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------- |
+| `src/domain`   | Durable contracts, validated backups, migrations, catalog, and pure workout policies               |
+| `src/services` | IndexedDB, motion detection, audio, speech, and the local coach                                    |
+| `src/app`      | Explicit runtime state, lifecycle, navigation, and responsibility-based controllers                |
+| `src/features` | Solid TSX views for sessions, templates, library, history, progress, workouts, coach, and settings |
+| `src/ui`       | Shared view contracts, components, and owned render roots                                          |
+| `public`       | Public installation assets and the Pages custom domain                                             |
+| `tools`        | Named permission-enforced commands and production/offline packaging                                |
+| `tests`        | Typed Playwright fixtures, browser regressions, and build-artifact checks                          |
 
 Durable `AppData` is separate from transient timers, sensor state, render state,
 and asynchronous jobs. Controllers receive explicit typed commands and live
@@ -79,6 +82,30 @@ A load belongs to a **set**, never a rep. Legacy mixed-load sets migrate into
 consecutive single-load sets without losing reps, timing, or machine-position
 snapshots. Empty completed workouts are excluded from history and exports.
 Training dates determine chronological comparisons rather than import order.
+
+## Gym sessions
+
+Sessions are gym visits containing ordered exercise blocks. Plan several future
+sessions, optionally choose dates, reorder the queue, and edit sets, targets,
+loads, rest, or exercise substitutions before training. Only one session can be
+active. Starting a session does not start motion tracking: each exercise has an
+explicit setup and start step.
+
+Named templates can be edited, duplicated, reordered, and queued independently.
+Skipped template exercises are omitted when queuing; subsequent template edits
+never change queued sessions. Finishing a visit preserves recorded exercises and
+marks the remaining blocks skipped. History presents one summary per gym visit;
+weekly session statistics count completed visits with recorded reps.
+
+Legacy accepted plans retain their linked exercise histories. Unlinked old
+workouts become separate historical sessions rather than guessing which workouts
+belonged to the same visit. Sessions and templates are included in backups and
+transactional metadata without changing the version-1 database.
+
+The Progress tab compares individual exercises at the same load, rep target, and
+recorded machine settings. Sets with mixed position snapshots are not treated as
+comparable. Effort and difficulty remain visible; results are not presented as
+proof of strength gain or movement quality.
 
 ## Workouts
 
@@ -148,9 +175,9 @@ areas on the target phone. Emulation does not certify those capabilities.
 
 ## GitHub Pages
 
-`.github/workflows/pages.yml` checks pull requests and main pushes, then deploys
-`dist` after the checks pass. Configure **Settings → Pages → Source → GitHub
-Actions**. Only public assets and compiled bundles are included; source,
+`.github/workflows/pages.yml` only builds and deploys `dist` on main pushes or
+manual runs from main. Tests run locally, not in GitHub Actions. Configure
+**Settings → Pages → Source → GitHub Actions**. Only public assets and compiled bundles are included; source,
 dependencies, tests, tooling, drafts, and handoff documents are excluded.
 
 The shell cache is derived from emitted code and public asset contents.

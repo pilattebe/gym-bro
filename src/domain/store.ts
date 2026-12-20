@@ -11,15 +11,13 @@ import type {
   WorkoutSet,
 } from "./model";
 import { parseData } from "./validation";
+import { migrateGymSessions } from "./sessions";
+import { localDate, uid } from "./time";
+export { localDate, uid } from "./time";
 
 export const KEY = "gym-bro-v1";
-export const uid = () => crypto.randomUUID();
 export const bounds = (value: unknown, min: number, max: number) =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
-export function localDate(value: string | number | Date = new Date()) {
-  const d = new Date(value);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 export function makeSet(values: Pick<WorkoutSet, "target" | "load" | "rest">): WorkoutSet {
   return {
     id: uid(),
@@ -58,7 +56,7 @@ export function snapshot(data: AppData): AppData {
   const out = structuredClone(data);
   for (const s of out.sessions) {
     if (s.nextExercise)
-      for (const key of ["exerciseId", "response"] as const)
+      for (const key of ["exerciseId", "response", "setup"] as const)
         if (s.nextExercise[key] === undefined) delete s.nextExercise[key];
     if (s.id === out.active?.sessionId) {
       const current = s.sets[out.active.setIndex];
@@ -84,6 +82,8 @@ export function defaults(): AppData {
       positions: [{ id: "seat", label: "Seat", value: "" }],
     })),
     sessions: [],
+    gymSessions: [],
+    templates: [],
     active: null,
     conversation: [],
     plan: [],
@@ -237,6 +237,7 @@ export function migrate(data: AppData): AppData {
     data.active.restPaused ??= false;
     if (["paused", "ready"].includes(data.active.phase)) recoverActive(data);
   }
+  migrateGymSessions(data);
   return data;
 }
 function assert(ok: unknown, message: string): asserts ok {
@@ -297,6 +298,28 @@ export function validate(value: unknown): AppData {
     "Invalid sessions.",
   );
   const exerciseIds = new Set(data.exercises.map((e) => e.id));
+  assert(ids(data.gymSessions) && ids(data.templates), "Duplicate session or template identity.");
+  assert(
+    data.templates.every((template) =>
+      template.exercises.every((item) => item.state === "pending" || item.state === "skipped"),
+    ),
+    "Invalid template exercise state.",
+  );
+  assert(
+    data.gymSessions.filter((gym) => gym.state === "active").length <= 1,
+    "Only one gym session may be active.",
+  );
+  for (const record of [...data.gymSessions, ...data.templates])
+    assert(
+      record.exercises.every((item) => exerciseIds.has(item.exerciseId)),
+      "Invalid session exercise association.",
+    );
+  for (const gym of data.gymSessions)
+    assert(
+      (gym.state === "completed" || gym.state === "skipped") === (gym.completedAt !== null) &&
+        (gym.state !== "active" || gym.startedAt !== null),
+      "Invalid gym session state.",
+    );
   assert(
     Array.isArray(data.plan) &&
       data.plan.length <= 20 &&
@@ -333,6 +356,15 @@ export function validate(value: unknown): AppData {
   const allSetIds = new Set<string>();
   const allRepIds = new Set<string>();
   for (const s of data.sessions) {
+    if (s.gymSessionId !== undefined || s.gymExerciseId !== undefined) {
+      const gym = data.gymSessions.find((gym) => gym.id === s.gymSessionId);
+      assert(
+        gym?.exercises.some(
+          (item) => item.id === s.gymExerciseId && item.exerciseId === s.exerciseId,
+        ),
+        "Invalid gym session workout association.",
+      );
+    }
     assert(
       safeId(s.id) &&
         exerciseIds.has(s.exerciseId) &&
@@ -702,8 +734,71 @@ export function merge(
     out.exercises.push({ ...e, id });
     exerciseMap.set(e.id, id);
   }
+  const gymMap = new Map<string, string>();
+  const gymBlockMap = new Map<string, string>();
+  const importedGyms = new Set<string>();
+  const gymIdentity = (gym: AppData["gymSessions"][number]) => ({
+    name: gym.name,
+    plannedDate: gym.plannedDate,
+    createdAt: gym.createdAt,
+    exercises: gym.exercises.map(({ id: _id, state: _state, ...item }) => item),
+  });
+  for (const gym of incoming.gymSessions) {
+    const mapped = {
+      ...gym,
+      exercises: gym.exercises.map((item) => ({
+        ...item,
+        exerciseId: mappedExercise(item.exerciseId),
+      })),
+    };
+    const existing = out.gymSessions.find((record) =>
+      same(gymIdentity(record), gymIdentity(mapped)),
+    );
+    if (existing) {
+      gymMap.set(gym.id, existing.id);
+      mapped.exercises.forEach((item, index) => {
+        gymBlockMap.set(`${gym.id}/${item.id}`, existing.exercises[index]!.id);
+      });
+      continue;
+    }
+    if (out.gymSessions.some((record) => record.id === mapped.id)) mapped.id = uid();
+    if (mapped.state === "active") {
+      const workouts = incoming.sessions.filter((record) => record.gymSessionId === gym.id);
+      mapped.state = workouts.length ? "completed" : "pending";
+      mapped.completedAt = workouts.length
+        ? workouts.at(-1)!.completedAt || workouts.at(-1)!.date
+        : null;
+      for (const item of mapped.exercises)
+        if (item.state === "active")
+          item.state = workouts.some((record) => record.gymExerciseId === item.id)
+            ? "completed"
+            : "pending";
+    }
+    out.gymSessions.push(mapped);
+    importedGyms.add(mapped.id);
+    gymMap.set(gym.id, mapped.id);
+    mapped.exercises.forEach((item) => {
+      gymBlockMap.set(`${gym.id}/${item.id}`, item.id);
+    });
+  }
+  for (const template of incoming.templates) {
+    const mapped = {
+      ...template,
+      exercises: template.exercises.map((item) => ({
+        ...item,
+        exerciseId: mappedExercise(item.exerciseId),
+      })),
+    };
+    const identity = (record: typeof mapped) => ({
+      name: record.name,
+      exercises: record.exercises.map(({ id: _id, state: _state, ...item }) => item),
+    });
+    if (out.templates.some((record) => same(identity(record), identity(mapped)))) continue;
+    if (out.templates.some((record) => record.id === mapped.id)) mapped.id = uid();
+    out.templates.push(mapped);
+  }
   const canonicalSession = (s: WorkoutSession) => ({
-    ...withoutId(s),
+    ...withoutId((({ gymSessionId: _gym, gymExerciseId: _block, ...record }) => record)(s)),
     trainingDate: s.trainingDate || localDate(s.date),
     sets: s.sets
       .filter((set) => set.reps.length)
@@ -734,6 +829,18 @@ export function merge(
   for (const s of incoming.sessions) {
     const mapped: WorkoutSession = {
       ...s,
+      ...(s.gymSessionId ? { gymSessionId: gymMap.get(s.gymSessionId)! } : {}),
+      ...(s.gymSessionId && s.gymExerciseId
+        ? {
+            gymExerciseId: gymBlockMap.get(`${s.gymSessionId}/${s.gymExerciseId}`)!,
+          }
+        : {}),
+      ...(s.planId && gymMap.has(s.planId) ? { planId: gymMap.get(s.planId)! } : {}),
+      ...(s.planId && s.planItemId && gymBlockMap.has(`${s.planId}/${s.planItemId}`)
+        ? {
+            planItemId: gymBlockMap.get(`${s.planId}/${s.planItemId}`)!,
+          }
+        : {}),
       exerciseId: mappedExercise(s.exerciseId),
       completedAt: s.completedAt || s.date,
       ...(s.nextExercise
@@ -846,12 +953,19 @@ export function merge(
       }
     }
   }
+  for (const gym of incoming.gymSessions) {
+    const target = out.gymSessions.find((record) => record.id === gymMap.get(gym.id));
+    if (target && importedGyms.has(target.id) && gym.proposalId)
+      target.proposalId = proposalMap.get(gym.proposalId) || gym.proposalId;
+  }
   if (!out.planSession && !out.plan.length) {
     out.plan = incoming.plan.map((item) => ({
       ...item,
       exerciseId: mappedExercise(item.exerciseId),
     }));
     out.planSession = structuredClone(incoming.planSession || null);
+    if (out.planSession && gymMap.has(out.planSession.id))
+      out.planSession.id = gymMap.get(out.planSession.id)!;
     if (out.planSession?.proposalId)
       out.planSession.proposalId =
         proposalMap.get(out.planSession.proposalId) || out.planSession.proposalId;

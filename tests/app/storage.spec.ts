@@ -829,7 +829,8 @@ test("older_imports_do_not_replace_previous_workout_or_recent_order", async ({
           return (await new LocalCoach().ask('Review my progress',d)).message;
         }`,
   );
-  assert.ok(contains(result, "50 vs 20 kg"));
+  assert.ok(contains(result, "reps at 50 kg"));
+  assert.ok(contains(result, "No comparable earlier workout"));
 });
 
 test("older_queued_save_does_not_clear_a_newer_failed_save", async ({ app: self, baseURL }) => {

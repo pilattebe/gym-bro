@@ -454,7 +454,7 @@ export function createHistoryController(
           runtime.data.sessions = runtime.data.sessions.filter((x) => x.id !== s.id);
         runtime.data.active = null;
         save();
-        runtime.page = "history";
+        runtime.page = "home";
         render();
         if (s.sets.length) {
           queueNextExercise(s.id);

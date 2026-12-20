@@ -61,6 +61,7 @@ test("remaining_settings_and_history_controls", async ({ app: self, baseURL }) =
   await self.manualRep();
   await self.finish();
   await self.page.getByRole("button", { name: "Close dialog" }).click();
+  await self.navigate("History");
   await self.page
     .locator("#history-exercise")
     .selectOption(required((await self.state()).sessions[0]).exerciseId);
