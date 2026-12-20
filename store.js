@@ -111,7 +111,7 @@ export function validate(data) {
   const exerciseIds = new Set(data.exercises.map(e => e.id));
   assert(Array.isArray(data.plan) && data.plan.length <= 20 && data.plan.every(i => exerciseIds.has(i.exerciseId) && Number.isInteger(i.sets) && bounds(i.sets, 1, 20) && Number.isInteger(i.target) && bounds(i.target, 1, 100) && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800)), "Invalid workout plan.");
   assert(ids(data.plan.filter(i => i.id !== undefined)) && data.plan.every(i => (i.id === undefined || safeId(i.id)) && (i.state === undefined || ["pending", "active", "completed", "skipped"].includes(i.state))), "Invalid planned exercise state.");
-  assert(data.planSession == null || (safeId(data.planSession.id) && (data.planSession.completedAt === null || Number.isFinite(Date.parse(data.planSession.completedAt)))), "Invalid accepted plan identity.");
+  assert(data.planSession == null || (safeId(data.planSession.id) && (data.planSession.proposalId === undefined || safeId(data.planSession.proposalId)) && (data.planSession.completedAt === null || Number.isFinite(Date.parse(data.planSession.completedAt)))), "Invalid accepted plan identity.");
   const allSetIds = new Set();
   const allRepIds = new Set();
   for (const s of data.sessions) {
@@ -126,6 +126,9 @@ export function validate(data) {
       assert(next && ["pending", "ready", "unavailable"].includes(next.status) && text(next.message, 3000) && next.message.trim(), "Invalid next exercise recommendation.");
       assert(next.exerciseId === undefined || safeId(next.exerciseId), "Invalid recommended exercise.");
       assert(next.response === undefined || ["accepted", "declined"].includes(next.response), "Invalid next exercise response.");
+      assert(next.planId == null || safeId(next.planId), "Invalid recommendation plan.");
+      assert(next.planCompletedAt == null || Number.isFinite(Date.parse(next.planCompletedAt)), "Invalid recommendation plan completion.");
+      assert(next.setup === undefined || (Number.isInteger(next.setup.sets) && bounds(next.setup.sets, 1, 20) && Number.isInteger(next.setup.target) && bounds(next.setup.target, 1, 100) && bounds(next.setup.load, 0, 1000) && bounds(next.setup.rest, 0, 1800)), "Invalid recommended setup.");
     }
     for (const set of s.sets) {
       assert(safeId(set.id) && !allSetIds.has(set.id), "Duplicate or invalid set.");
@@ -165,6 +168,27 @@ export function validate(data) {
   assert(p.inactivity === undefined || bounds(p.inactivity, 0, 30), "Invalid inactivity timeout.");
   for (const k of ["voice", "coachAutoLoad"]) assert(p[k] === undefined || typeof p[k] === "boolean", "Invalid automatic preferences.");
   assert(Array.isArray(data.conversation) && data.conversation.length <= 2000 && data.conversation.every(m => ["user", "assistant"].includes(m.role) && text(m.content) && Number.isFinite(Date.parse(m.date))), "Invalid coach conversation.");
+  const proposalIds = new Set();
+  for (const m of data.conversation) {
+    if (m.suggestions === undefined) continue;
+    assert(m.role === "assistant" && Array.isArray(m.suggestions) && m.suggestions.length <= 20, "Invalid saved coach proposals.");
+    for (const s of m.suggestions) {
+      assert(safeId(s.id) && !proposalIds.has(s.id) && ["pending", "accepted", "denied"].includes(s.state), "Invalid saved proposal identity or state.");
+      proposalIds.add(s.id);
+      assert(s.userResponse === undefined || text(s.userResponse, 1000), "Invalid saved proposal response.");
+      assert(s.decidedAt === undefined || Number.isFinite(Date.parse(s.decidedAt)), "Invalid saved proposal decision date.");
+      assert(s.sourceSessionId === undefined || safeId(s.sourceSessionId), "Invalid proposal source.");
+      if (s.type === "plan") {
+        assert(Array.isArray(s.items) && s.items.length > 0 && s.items.length <= 20 && s.items.every(i => exerciseIds.has(i.exerciseId)
+          && Number.isInteger(i.sets) && bounds(i.sets, 1, 20) && Number.isInteger(i.target) && bounds(i.target, 1, 100) && bounds(i.load, 0, 1000) && bounds(i.rest, 0, 1800)), "Invalid saved proposed plan.");
+      } else {
+        assert(exerciseIds.has(s.exerciseId) && text(s.reason, 1000), "Invalid proposed exercise.");
+        assert(s.type === "exercise" || (["load", "target", "rest", "sets"].includes(s.type)
+          && bounds(s.value, ["target", "sets"].includes(s.type) ? 1 : 0, s.type === "load" ? 1000 : s.type === "rest" ? 1800 : s.type === "sets" ? 20 : 100)
+          && (!["target", "sets"].includes(s.type) || Number.isInteger(s.value))), "Invalid saved numeric proposal.");
+      }
+    }
+  }
   if (data.active !== null) {
     const a = data.active, session = data.sessions.find(s => s.id === a.sessionId);
     assert(session && !session.completedAt && ["tracking", "paused", "rest", "ready"].includes(a.phase), "Invalid active session.");
@@ -211,15 +235,17 @@ export function merge(current, incoming) {
   }
   const canonicalSession = s => ({
     ...withoutId(s),
+    trainingDate: s.trainingDate || localDate(s.date),
     sets: s.sets.filter(set => set.reps.length).map(set => ({
       ...withoutId(set), finished: true,
-      reps: set.reps.map(withoutId),
+      reps: set.reps.map(r => ({ ...withoutId(r), load: r.load ?? set.load, positions: r.positions || [] })),
       coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(withoutId) } : undefined
     }))
   });
   const setIds = new Set(out.sessions.flatMap(s => s.sets.map(set => set.id)));
   const repIds = new Set(out.sessions.flatMap(s => s.sets.flatMap(set => set.reps.map(rep => rep.id))));
   const adviceIds = new Set(out.sessions.flatMap(s => s.sets.flatMap(set => set.coach?.suggestions.map(a => a.id) || [])));
+  const sessionMap = new Map();
   const unique = (id, used) => { const next = used.has(id) ? uid() : id; used.add(next); return next; };
   for (const s of incoming.sessions) {
     const mapped = {
@@ -230,20 +256,44 @@ export function merge(current, incoming) {
         coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, exerciseId: exerciseMap.get(x.exerciseId) })) } : undefined
       }))
     };
-    if (out.sessions.some(x => same(canonicalSession(x), canonicalSession(mapped)))) continue;
-    out.sessions.push({
+    const existing = out.sessions.find(x => same(canonicalSession(x), canonicalSession(mapped)));
+    if (existing) { sessionMap.set(s.id, existing.id); continue; }
+    const record = {
       ...mapped, id: out.sessions.some(x => x.id === s.id) ? uid() : s.id,
       sets: mapped.sets.map(set => ({
         ...set, id: unique(set.id, setIds),
         reps: set.reps.map(r => ({ ...r, id: unique(r.id, repIds) })),
         coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(x => ({ ...x, id: unique(x.id, adviceIds) })) } : undefined
       }))
-    });
+    };
+    out.sessions.push(record); sessionMap.set(s.id, record.id);
   }
-  for (const m of incoming.conversation) if (!out.conversation.some(x => x.date === m.date && x.content === m.content && x.role === m.role)) out.conversation.push(m);
+  const proposalMap = new Map(), usedProposals = new Set(out.conversation.flatMap(m => (m.suggestions || []).map(s => s.id)));
+  const proposalIdentity = ({ id, state, userResponse, decidedAt, ...proposal }) => proposal;
+  for (const m of incoming.conversation) {
+    let target = out.conversation.find(x => x.date === m.date && x.content === m.content && x.role === m.role);
+    if (!target) { target = { ...m }; if (m.suggestions) target.suggestions = []; out.conversation.push(target); }
+    if (!m.suggestions?.length) continue;
+    target.suggestions ??= [];
+    for (const s of m.suggestions) {
+      const mapped = { ...s };
+      if (s.type === "plan") mapped.items = s.items.map(i => ({ ...i, exerciseId: exerciseMap.get(i.exerciseId) }));
+      else mapped.exerciseId = exerciseMap.get(s.exerciseId);
+      if (s.sourceSessionId) mapped.sourceSessionId = sessionMap.get(s.sourceSessionId) || s.sourceSessionId;
+      const previous = target.suggestions.find(x => same(proposalIdentity(x), proposalIdentity(mapped)));
+      if (previous) {
+        if ((Date.parse(mapped.decidedAt) || 0) > (Date.parse(previous.decidedAt) || 0)) Object.assign(previous, { state: mapped.state, userResponse: mapped.userResponse, decidedAt: mapped.decidedAt });
+        proposalMap.set(s.id, previous.id);
+      } else {
+        mapped.id = unique(s.id, usedProposals);
+        target.suggestions.push(mapped); proposalMap.set(s.id, mapped.id);
+      }
+    }
+  }
   if (!out.planSession && !out.plan.length) {
     out.plan = incoming.plan.map(item => ({ ...item, exerciseId: exerciseMap.get(item.exerciseId) }));
     out.planSession = structuredClone(incoming.planSession || null);
+    if (out.planSession?.proposalId) out.planSession.proposalId = proposalMap.get(out.planSession.proposalId) || out.planSession.proposalId;
   }
   return migrate(validate(out));
 }

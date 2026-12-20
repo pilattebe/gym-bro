@@ -131,14 +131,17 @@ export function promptContext(data) {
         ratings.length ? rounded(ratings.reduce((n, rating) => n + rating, 0) / ratings.length) : null];
     }),
     // Every decision contributes to lifetime counts; retain the latest response per advice type.
-    recentDecisions: data.exercises.flatMap((e, i) => {
+    recentDecisions: [...data.exercises.flatMap((e, i) => {
       const decisions = data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets)
         .flatMap(s => s.coach?.suggestions || []).filter(a => a.state !== "pending");
       return ["load", "target", "rest", "sets"].flatMap(type => {
         const latest = decisions.filter(d => d.type === type).at(-1);
         return latest ? [{ exerciseIndex: i, type: latest.type, value: latest.value, state: latest.state, userResponse: latest.userResponse }] : [];
       });
-    }),
+    }), ...data.conversation.flatMap(m => (m.suggestions || []).filter(s => s.state !== "pending").map(s => ({
+      exerciseIndex: data.exercises.findIndex(e => e.id === s.exerciseId), type: s.type, value: s.value, state: s.state,
+      exerciseIndices: s.items?.map(i => data.exercises.findIndex(e => e.id === i.exerciseId)), userResponse: s.userResponse, decidedAt: s.decidedAt
+    })))].sort((a, b) => (Date.parse(a.decidedAt) || 0) - (Date.parse(b.decidedAt) || 0)),
     knownLoads: data.exercises.map((e, i) => [i, [...new Set(data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets.map(set => set.load)))]]),
     recentWork: data.sessions.slice(-3).map(s => ({ exerciseIndex: data.exercises.findIndex(e => e.id === s.exerciseId), date: s.date,
       targetSets: s.targetSets || 5, difficulty: s.difficulty, nextExercise: s.nextExercise,
@@ -150,11 +153,12 @@ export function nextExerciseOptions(data) {
   const completed = new Set(data.sessions.filter(s => s.completedAt && (s.trainingDate || localDate(s.date)) === today).map(s => s.exerciseId));
   const activeId = data.sessions.find(s => s.id === data.active?.sessionId)?.exerciseId;
   const latest = data.sessions.findLast(s => s.completedAt && (s.trainingDate || localDate(s.date)) === today);
-  const declinedId = latest?.nextExercise?.response === "declined" ? latest.nextExercise.exerciseId : null;
-  const available = data.exercises.filter(e => !e.archived && !completed.has(e.id) && e.id !== activeId && e.id !== declinedId);
+  const declined = new Set(data.conversation.flatMap(m => (m.suggestions || []).filter(s => s.type === "exercise" && s.state === "denied" && s.sourceSessionId === latest?.id).map(s => s.exerciseId)));
+  if (latest?.nextExercise?.response === "declined") declined.add(latest.nextExercise.exerciseId);
+  const available = data.exercises.filter(e => !e.archived && !completed.has(e.id) && e.id !== activeId && !declined.has(e.id));
   if (data.planSession?.completedAt) return { candidates: [], planned: true };
   const planned = data.plan.find(item => (item.state || "pending") === "pending" && (data.planSession
-    ? data.exercises.some(e => e.id === item.exerciseId && !e.archived && e.id !== activeId && e.id !== declinedId)
+    ? data.exercises.some(e => e.id === item.exerciseId && !e.archived && e.id !== activeId && !declined.has(e.id))
     : available.some(e => e.id === item.exerciseId)));
   if (planned) return { candidates: [data.exercises.findIndex(e => e.id === planned.exerciseId)], planned: true };
   if (data.planSession || data.plan.length) return { candidates: [], planned: true };
@@ -176,9 +180,10 @@ export function nextExerciseAdvice(data, index, planned, sessionId) {
   const item = planned ? data.plan.find(i => i.exerciseId === e.id && (i.state || "pending") === "pending") : null;
   const reason = planned ? "Next in your accepted plan." : `Not yet completed today. Adds ${e.group.toLowerCase()} work without repeating an exercise.`;
   const caution = source?.difficulty >= 8 ? ` Your last exercise felt ${source.difficulty}/10; take extra rest and stop if you feel pain or dizziness.` : "";
+  const setup = { sets: item?.sets ?? suggestedSets(data, e.id), target: item?.target ?? e.target, load: item?.load ?? e.load, rest: item?.rest ?? e.rest };
   return checkSuggestions({
     message: `Next: ${e.name}. ${item?.sets ?? suggestedSets(data, e.id)} sets × ${item?.target ?? e.target} reps, ${item?.load ?? e.load} kg${e.assisted ? " assistance" : ""}, ${item?.rest ?? e.rest}s rest. ${reason}${caution}`,
-    suggestions: [{ type: "exercise", exerciseId: e.id, reason }]
+    suggestions: [{ type: "exercise", exerciseId: e.id, reason }], setup
   }, data.exercises);
 }
 function setPolicy(data, sessionId, setId) {
@@ -190,8 +195,9 @@ function setPolicy(data, sessionId, setId) {
   const met = set.reps.length >= set.target;
   const increase = rounded(set.load + (e.assisted ? -e.increment : e.increment));
   const decrease = rounded(set.load + (e.assisted ? e.increment : -e.increment));
-  const previous = data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets)
-    .flatMap(s => s.coach?.suggestions || []).filter(s => s.state !== "pending" && s.type === "load" && s.value === increase).at(-1);
+  const previous = [...data.sessions.filter(s => s.exerciseId === e.id).flatMap(s => s.sets).flatMap(s => s.coach?.suggestions || []),
+    ...data.conversation.flatMap(m => m.suggestions || [])].filter(s => s.exerciseId === e.id && s.state !== "pending" && s.type === "load" && s.value === increase)
+    .sort((a, b) => (Date.parse(a.decidedAt) || 0) - (Date.parse(b.decidedAt) || 0)).at(-1);
   const declined = previous?.state === "denied" && previous.type === "load" && previous.value === increase;
   const allowed = ["hold"];
   if (met && recent.length >= 2 && recent.every(s => s.reps.length >= s.target) && !declined && bounds(increase, 0, 1000)) allowed.push("increase");
@@ -400,6 +406,14 @@ Recent sets at this load: ${p.recent.map(s => `${s.reps.length}/${s.target}`).jo
   }
   async nextExercise(data, sessionId) {
     const { candidates, planned } = nextExerciseOptions(data);
+    const source = sessionId ? data.sessions.find(s => s.id === sessionId) : data.sessions.findLast(s => s.completedAt && (s.trainingDate || localDate(s.date)) === localDate());
+    sessionId ||= source?.id;
+    const saved = source?.nextExercise, index = data.exercises.findIndex(e => e.id === saved?.exerciseId);
+    if (saved && saved.status !== "pending" && saved.response !== "declined" && (saved.planId || null) === (data.planSession?.id || null)
+      && (saved.planCompletedAt || null) === (data.planSession?.completedAt || null) && candidates.includes(index)) {
+      const fresh = nextExerciseAdvice(data, index, planned, source.id);
+      if (saved.setup && JSON.stringify(saved.setup) === JSON.stringify(fresh.setup)) return { ...fresh, message: saved.message, savedData: saved.status === "unavailable" };
+    }
     if (!candidates.length) return nextExerciseAdvice(data, -1, planned, sessionId);
     if (!this.engine) {
       const result = nextExerciseAdvice(data, candidates[0], planned, sessionId);

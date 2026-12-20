@@ -16,7 +16,6 @@
 - [ ] Model true multi-exercise gym sessions, with one session summary and exercise blocks. Distinguish gym visits from individual exercise histories in weekly statistics.
 - [ ] Make the Overview provide sessions to start/resume rather than a static exercise-card selection. Keep the exercise catalog available separately.
 - [ ] Add exercise-specific progress based on comparable reps, per-rep loads/positions, effort, and difficulty. Avoid comparing mixed-machine kilograms as a meaningful strength trend.
-- [ ] Persist proposed plans and all accepted/declined decisions so recommendations survive reloads and remain coherent across screens.
 - [ ] Align coach presence and wording: practical next steps, persistent explanations, concise rest-time advice, and no duplicate transient toasts as the only answer.
 - [ ] Refine the context budget around relevant exercises, recent work, latest decisions, and lifetime aggregates. Full raw history stays local; omitted context is unknown, not evidence of no history. Input budgeting currently uses a conservative byte-BPE token upper bound with output/template reserves, not the SDK's private tokenizer.
 

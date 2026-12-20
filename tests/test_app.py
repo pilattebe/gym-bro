@@ -1377,6 +1377,149 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["legacy"]["plan"][0]["state"], "pending")
         self.assertEqual(result["rejected"], 2)
 
+    def test_proposed_plan_and_decisions_survive_reload_and_other_questions(self):
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async(message,d)=>({message:'Saved proposed session.',suggestions:[{type:'plan',
+            items:[{exerciseId:d.exercises.find(e=>e.name==='Seated Row').id,sets:3,target:8,load:30,rest:45}]}]});
+        }""")
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="Plan my session", exact=True).click()
+        proposal = next(p for m in self.state()["conversation"] for p in m.get("suggestions", []))
+        self.page.reload()
+        self.navigate("Coach")
+        expect(self.page.get_by_role("button", name="Accept suggestion", exact=True)).to_be_visible()
+        self.page.get_by_role("button", name="Review my progress", exact=True).click()
+        expect(self.page.locator(".messages")).to_contain_text("No completed sets")
+        expect(self.page.get_by_role("button", name="Accept suggestion", exact=True)).to_be_visible()
+        self.page.get_by_role("button", name="Accept suggestion", exact=True).click()
+        self.page.get_by_role("button", name="Cancel", exact=True).click()
+        self.assertEqual(next(p for m in self.state()["conversation"] for p in m.get("suggestions", []))["state"], "pending")
+        self.page.get_by_role("button", name="Accept suggestion", exact=True).click()
+        self.page.get_by_role("button", name="Accept plan", exact=True).click()
+        accepted = self.state()
+        self.assertEqual(accepted["planSession"]["proposalId"], proposal["id"])
+        self.assertEqual(next(p for m in accepted["conversation"] for p in m.get("suggestions", []))["state"], "accepted")
+        self.page.reload()
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.ask=async(message,d)=>({message:'Another possible session.',suggestions:[{type:'plan',
+            items:[{exerciseId:d.exercises.find(e=>e.name==='Lat Pulldown').id,sets:3,target:8,load:30,rest:45}]}]});
+        }""")
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="Plan my session", exact=True).click()
+        self.page.get_by_role("button", name="Decline suggestion", exact=True).click()
+        decided = self.state()
+        self.assertEqual([p["state"] for m in decided["conversation"] for p in m.get("suggestions", [])], ["accepted", "denied"])
+        self.assertEqual(decided["planSession"]["id"], accepted["planSession"]["id"])
+        self.assertTrue(all(p["userResponse"] and p["decidedAt"] for m in decided["conversation"] for p in m.get("suggestions", [])))
+        self.page.reload()
+        self.navigate("Coach")
+        expect(self.page.locator(".messages")).to_contain_text("Declined proposed session")
+        expect(self.page.get_by_role("button", name="Accept suggestion", exact=True)).not_to_be_visible()
+        self.navigate("Settings")
+        self.page.get_by_role("button", name="Clear coach conversation").click()
+        self.page.get_by_role("button", name="Clear conversation", exact=True).click()
+        self.assertEqual(self.state()["conversation"], [])
+        self.assertEqual(self.state()["planSession"]["id"], accepted["planSession"]["id"])
+
+    def test_saved_proposal_import_remaps_conflicts_and_keeps_latest_decision(self):
+        result = self.page.evaluate("""async()=>{
+          const {defaults,makeSet,merge,validate}=await import('./store.js');
+          const current=defaults(),e=current.exercises[0],date='2026-12-19T10:00:00.000Z';
+          const set=makeSet({target:1,load:e.load,rest:60});
+          Object.assign(set,{finished:true,duration:1000,reps:[{id:'rep',at:1000,duration:1000,source:'manual',load:e.load,positions:[]}]});
+          current.sessions=[{id:'record',exerciseId:e.id,date,completedAt:date,sets:[set]}];
+          current.conversation=[{role:'assistant',date,content:'Proposed plan.',suggestions:[{id:'proposal',type:'plan',state:'pending',
+            sourceSessionId:'record',items:[{exerciseId:e.id,sets:3,target:8,load:30,rest:45}]}]}];
+          const incoming=structuredClone(current);incoming.exercises[0].name='Different machine';
+          Object.assign(incoming.conversation[0].suggestions[0],{state:'accepted',decidedAt:date,userResponse:'Accepted plan.'});
+          incoming.conversation.push({role:'user',date,content:'Accepted plan.'});
+          incoming.plan=[{id:'planned-item',state:'pending',exerciseId:e.id,sets:3,target:8,load:30,rest:45}];
+          incoming.planSession={id:'accepted-plan',proposalId:'proposal',completedAt:null};
+          const first=merge(current,incoming),twice=merge(first,incoming);
+          const older=structuredClone(incoming);Object.assign(older.conversation[0].suggestions[0],{state:'denied',decidedAt:'2026-12-18T10:00:00.000Z',userResponse:'Declined earlier.'});
+          const preserved=merge(twice,older);
+          let rejected=0;
+          for(const mutate of [d=>d.conversation[0].suggestions[0].items[0].exerciseId='missing',
+            d=>d.conversation[0].suggestions[0].state='invented',
+            d=>d.conversation.push(structuredClone(d.conversation[0]))]){
+            const invalid=structuredClone(current);mutate(invalid);try{validate(invalid)}catch{rejected++}
+          }
+          return {first,twice,preserved,rejected};
+        }""")
+        self.assertEqual(result["first"], result["twice"])
+        self.assertEqual(len(result["first"]["sessions"]), 2)
+        proposals = result["first"]["conversation"][0]["suggestions"]
+        self.assertEqual([p["state"] for p in proposals], ["pending", "accepted"])
+        self.assertNotEqual(proposals[0]["id"], proposals[1]["id"])
+        self.assertEqual(result["first"]["planSession"]["proposalId"], proposals[1]["id"])
+        source = next(s for s in result["first"]["sessions"] if s["id"] == proposals[1]["sourceSessionId"])
+        self.assertEqual(source["exerciseId"], proposals[1]["items"][0]["exerciseId"])
+        self.assertEqual(result["preserved"]["conversation"][0]["suggestions"][1]["state"], "accepted")
+        self.assertEqual(result["rejected"], 3)
+
+    def test_chat_declined_load_is_respected_in_set_review(self):
+        result = self.page.evaluate("""async()=>{
+          const {defaults,makeSet}=await import('./store.js'),{LocalCoach}=await import('./coach.js');
+          const data=defaults(),e=data.exercises[0],date=new Date().toISOString();
+          data.sessions=Array.from({length:2},(_,i)=>{
+            const set=makeSet({target:1,load:e.load,rest:60});Object.assign(set,{finished:true,duration:1000,
+              reps:[{id:'rep-'+i,at:1000,duration:1000,source:'manual',load:e.load,positions:[]}]});
+            return {id:'workout-'+i,exerciseId:e.id,date,completedAt:date,sets:[set]};
+          });
+          data.conversation=[{role:'assistant',content:'Consider a load change.',date,suggestions:[{id:'decision',type:'load',
+            exerciseId:e.id,value:Math.round((e.load+e.increment)*100)/100,reason:'Targets reached.',state:'denied',userResponse:'No, keep this load.',decidedAt:date}]}];
+          const c=new LocalCoach();c.engine={};c.infer=async(m,s)=>({action:s.properties.action.enum.includes('increase')?'increase':'hold',
+            reason:s.properties.reason.enum.includes('recent_decline')?'recent_decline':s.properties.reason.enum[0]});
+          return {output:await c.afterSet(data,data.sessions[1].id,data.sessions[1].sets[0].id),load:e.load};
+        }""")
+        self.assertEqual(result["output"]["action"], "hold")
+        self.assertEqual(result["output"]["suggestions"][0]["value"], result["load"])
+        self.assertIn("declined", result["output"]["message"])
+
+    def test_saved_next_step_is_reused_and_decisions_are_not_duplicated(self):
+        self.mock_coach()
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');window.nextCalls=0;
+          LocalCoach.prototype.infer=async(messages,schema)=>{nextCalls++;return {exerciseIndex:schema.properties.exerciseIndex.enum[0]};};
+        }""")
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        source = self.state()["sessions"][0]
+        expected = source["nextExercise"]["message"]
+        name = next(e["name"] for e in self.state()["exercises"] if e["id"] == source["nextExercise"]["exerciseId"])
+        self.navigate("Coach")
+        self.page.get_by_role("button", name="What should I do next?", exact=True).click()
+        expect(self.page.locator(".messages .assistant").last).to_contain_text(expected)
+        self.assertEqual(self.page.evaluate("nextCalls"), 1)
+        self.assertEqual(self.page.locator(".coach-content .suggestion").count(), 1)
+        self.page.get_by_role("button", name=f"Set up {name}", exact=True).click()
+        accepted = self.state()
+        self.assertEqual([p["state"] for m in accepted["conversation"] for p in m.get("suggestions", [])], ["accepted"])
+        self.assertEqual(accepted["sessions"][0]["nextExercise"]["response"], "accepted")
+        self.assertIsNone(accepted["active"])
+        self.page.get_by_role("button", name="Close dialog", exact=True).click()
+        self.page.get_by_role("button", name="Choose another exercise", exact=True).click()
+        denied = self.state()
+        self.assertEqual([p["state"] for m in denied["conversation"] for p in m.get("suggestions", [])], ["accepted", "denied"])
+        self.page.get_by_role("button", name="Close dialog", exact=True).click()
+        self.page.get_by_role("button", name="What should I do next?", exact=True).click()
+        wait_for_saved(self.page, "async()=> (await savedState()).sessions[0].nextExercise.response === undefined")
+        self.assertNotEqual(self.state()["sessions"][0]["nextExercise"]["exerciseId"], source["nextExercise"]["exerciseId"])
+        self.assertEqual(self.page.evaluate("nextCalls"), 2)
+        changed = self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js'),data=await savedState(),source=data.sessions[0];
+          const e=data.exercises.find(e=>e.id===source.nextExercise.exerciseId);e.load+=1;
+          let calls=0;const c=new LocalCoach();c.engine={};c.infer=async(m,s)=>{calls++;return {exerciseIndex:s.properties.exerciseIndex.enum[0]};};
+          const output=await c.nextExercise(data);return {output,calls,expected:e.load};
+        }""")
+        self.assertEqual(changed["calls"], 1)
+        self.assertEqual(changed["output"]["setup"]["load"], changed["expected"])
+
     def test_next_exercise_filters_and_saved_data_fallback(self):
         result = self.page.evaluate("""async()=>{
           const {LocalCoach,nextExerciseOptions}=await import('./coach.js'),{defaults,uid,validate}=await import('./store.js');
