@@ -1,4 +1,4 @@
-import { bounds, recap, localDate } from "./store.js";
+import { bounds, recap, localDate, chronological } from "./store.js";
 
 export const MODEL = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
 export const MODEL_F16 = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
@@ -35,32 +35,42 @@ export function boundedMessages(messages, maxTokens) {
   const system = messages[0];
   const room = budget - byteTokens(system.content) - 64;
   if (room < 100) throw new Error("This coach request exceeds the available context. Use a suggested question.");
-  const last = { ...messages.at(-1), content: clip(messages.at(-1).content, Math.min(room, 1200)) };
-  let remaining = room - byteTokens(last.content);
-  const selected = [];
-  for (const message of messages.slice(1, -1)) {
-    if (remaining < 100) break;
-    let content = message.content;
+  const reduce = (content, limit) => {
     try {
       const source = JSON.parse(content), compact = {};
-      const fits = () => byteTokens(JSON.stringify(compact)) <= remaining;
-      for (const key of ["active", "limits", "exerciseColumns", "lifetimeColumns", "goals", "instructions", "recentDecisions", "recentWork", "exercises", "lifetime", "eligibleIndices"]) {
+      if (!source || typeof source !== "object" || Array.isArray(source)) return clip(content, limit);
+      const relevant = new Set([...(source.eligibleIndices || []), source.active?.exerciseIndex,
+        ...(source.recentWork || []).map(s => s.exerciseIndex)].filter(Number.isInteger));
+      const fits = () => byteTokens(JSON.stringify(compact)) <= limit;
+      for (const key of ["eligibleIndices", "active", "limits", "exerciseColumns", "exercises", "goals", "instructions", "recentDecisions", "recentWork", "lifetimeColumns", "lifetime", "knownLoads"]) {
         if (source[key] === undefined) continue;
         const value = source[key];
-        if (typeof value === "string") compact[key] = clip(value, Math.min(160, Math.max(0, remaining - byteTokens(JSON.stringify(compact)) - 30)));
+        if (typeof value === "string") compact[key] = clip(value, Math.min(160, Math.max(0, limit - byteTokens(JSON.stringify(compact)) - 30)));
         else if (Array.isArray(value) && !key.endsWith("Columns") && key !== "eligibleIndices") {
           compact[key] = [];
           if (!fits()) { delete compact[key]; continue; }
-          for (const entry of value) {
-            const item = key === "exercises" ? [...entry.slice(0, 9), ""] : entry;
+          const entries = ["exercises", "lifetime", "knownLoads"].includes(key) && relevant.size
+            ? [...value.filter(e => relevant.has(e[0])), ...value.filter(e => !relevant.has(e[0]))]
+            : key === "recentDecisions" || key === "recentWork" ? [...value].reverse() : value;
+          for (const entry of entries) {
+            const item = key === "exercises" ? [...entry.slice(0, 9), clip(entry[9] || "", 160)] : entry;
             compact[key].push(item);
             if (!fits()) { compact[key].pop(); break; }
           }
         } else { compact[key] = value; if (!fits()) delete compact[key]; }
         if (!fits()) delete compact[key];
       }
-      content = JSON.stringify(compact);
-    } catch { content = clip(content, remaining); }
+      return JSON.stringify(compact);
+    } catch { return clip(content, limit); }
+  };
+  let finalIsObject = false;
+  try { finalIsObject = typeof JSON.parse(messages.at(-1).content) === "object"; } catch { /* Ordinary questions are plain text. */ }
+  const last = { ...messages.at(-1), content: reduce(messages.at(-1).content, finalIsObject ? room : Math.min(room, 1200)) };
+  let remaining = room - byteTokens(last.content);
+  const selected = [];
+  for (const message of messages.slice(1, -1)) {
+    if (remaining < 100) break;
+    const content = reduce(message.content, remaining);
     if (byteTokens(content) > remaining) continue;
     selected.push({ ...message, content });
     remaining -= byteTokens(content) + 16;
@@ -94,12 +104,13 @@ export function context(data) {
       nextExercise: s.nextExercise,
       sets: s.sets.map(set => ({ target: set.target, load: set.load, duration: set.duration, rest: set.rest, finished: set.finished,
         effort: set.effort,
-        reps: set.reps.map((r, i) => ({ number: i + 1, timestamp: r.at, duration: r.duration, source: r.source, load: r.load ?? set.load, positions: r.positions || [] })),
+        reps: set.reps.map((r, i) => ({ number: i + 1, timestamp: r.at, duration: r.duration, source: r.source, positions: r.positions || [] })),
         coaching: set.coach || null }))
     }))
   };
 }
 export function suggestedSets(data, id) {
+  data = { ...data, sessions: chronological(data.sessions) };
   const e = data.exercises.find(e => e.id === id);
   const completed = data.sessions.filter(s => s.exerciseId === id && s.completedAt && s.sets.length);
   const recent = completed.slice(-3);
@@ -109,9 +120,12 @@ export function suggestedSets(data, id) {
   return e.sets || 5;
 }
 export function promptContext(data) {
+  data = { ...data, sessions: chronological(data.sessions) };
   return {
     goals: data.settings.goals, instructions: data.settings.instructions,
-    active: data.active ? { exerciseId: data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId, phase: data.active.phase, setNumber: data.active.setIndex + 1, targetSets: data.active.plannedSets } : null,
+    active: data.active ? { exerciseId: data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId,
+      exerciseIndex: data.exercises.findIndex(e => e.id === data.sessions.find(s => s.id === data.active.sessionId)?.exerciseId),
+      phase: data.active.phase, setNumber: data.active.setIndex + 1, targetSets: data.active.plannedSets } : null,
     limits: { loadKg: [0, 1000], targetReps: [1, 100], targetSets: [1, 20], restSeconds: [0, 1800] },
     exerciseColumns: ["index", "name", "group", "loadKg", "incrementKg", "targetReps", "targetSets", "restSeconds", "assistance", "instructions"],
     exercises: data.exercises.map((e, i) => [i, e.name, e.group, e.load, e.increment, e.target, suggestedSets(data, e.id), e.rest, !!e.assisted, e.instructions]),
@@ -149,6 +163,7 @@ export function promptContext(data) {
   };
 }
 export function nextExerciseOptions(data) {
+  data = { ...data, sessions: chronological(data.sessions) };
   const today = localDate();
   const completed = new Set(data.sessions.filter(s => s.completedAt && (s.trainingDate || localDate(s.date)) === today).map(s => s.exerciseId));
   const activeId = data.sessions.find(s => s.id === data.active?.sessionId)?.exerciseId;
@@ -187,6 +202,7 @@ export function nextExerciseAdvice(data, index, planned, sessionId) {
   }, data.exercises);
 }
 function setPolicy(data, sessionId, setId) {
+  data = { ...data, sessions: chronological(data.sessions) };
   const session = data.sessions.find(s => s.id === sessionId), set = session?.sets.find(s => s.id === setId);
   if (!set) throw new Error("The source set no longer exists.");
   const e = data.exercises.find(e => e.id === session.exerciseId);
@@ -292,9 +308,9 @@ export class LocalCoach {
   }
   async afterSet(data, sessionId, setId) {
     const p = setPolicy(data, sessionId, setId);
-    if (!this.engine || new Set(p.set.reps.map(r => r.load ?? p.set.load)).size > 1) return {
+    if (!this.engine) return {
       message: `Saved-data review. ${recap(p.set)} Keep the current load unless you choose otherwise.`,
-      suggestions: [], action: "hold"
+      suggestions: [], action: "hold", savedData: true
     };
     const schema = object({ action: { type: "string", enum: p.allowed }, reason: { type: "string", enum: p.reasons } });
     const result = await this.infer([
@@ -322,6 +338,7 @@ Recent sets at this load: ${p.recent.map(s => `${s.reps.length}/${s.target}`).jo
     }, data.exercises);
   }
   async ask(message, data, kind = null) {
+    data = { ...data, sessions: chronological(data.sessions) };
     if (/\b(what can i ask|what can you do)\b|^(?:help|hi|hello|hey)[.!? ]*$/i.test(message)) return {
       message: 'Try “Plan my session”, “Review my progress”, “Review my last set”, or “What should I do next?”. I use your saved exercises, loads, completed sets and feedback. Recommendations never start an exercise or change a load without your approval.', suggestions: []
     };

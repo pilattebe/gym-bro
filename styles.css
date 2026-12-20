@@ -27,6 +27,7 @@ dialog{border:1px solid #e0e7d7;border-radius:18px;padding:27px;max-width:570px;
 .advanced-settings>summary{cursor:pointer;min-height:44px;padding:13px 0;font-size:13px;font-weight:600}
 .previous-workout{margin:16px 0;padding:12px;background:#f0f4e9;border-radius:9px;font-size:12px}
 .previous-workout p{margin:6px 0 0;font-size:12px}
+.machine-reminders{margin:12px 0;padding:12px;background:#f0f4e9;border-radius:9px;font-size:12px}.machine-reminders p{margin:6px 0 0;font-size:12px}.machine-notes{white-space:pre-wrap;overflow-wrap:anywhere}.backup-reminder{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}.backup-reminder p{margin:0}#toast [data-action=undo-delete]{color:var(--lime);margin-left:8px;pointer-events:auto}
 .position-fields>div{display:flex;align-items:center;gap:10px}
 .position-fields .field{flex:1;min-width:0}
 .position-fields strong{min-width:80px;font-size:13px}

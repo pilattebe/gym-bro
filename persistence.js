@@ -1,4 +1,4 @@
-import { KEY, load, defaults, migrate, validate, recoverActive, snapshot } from "./store.js";
+import { KEY, load, defaults, migrate, validate, recoverActive, snapshot, chronological } from "./store.js";
 
 export const DATABASE = "gym-bro";
 function completed(transaction) {
@@ -62,10 +62,15 @@ export class Persistence {
   }
   write(data, sessionId) {
     const full = sessionId === undefined;
-    const { sessions, ...meta } = snapshot(full ? data : {
-      ...data, sessions: sessionId ? data.sessions.filter(s => s.id === sessionId) : []
-    });
-    const order = data.sessions.map(s => s.id);
+    let scoped;
+    try {
+      scoped = validate(snapshot(full ? data : {
+        ...data, sessions: data.sessions.filter(s => s.id === sessionId || s.id === data.active?.sessionId)
+      }));
+    } catch (error) { return Promise.reject(error); }
+    const { sessions: checked, ...meta } = scoped;
+    const sessions = full ? checked : sessionId ? checked.filter(s => s.id === sessionId) : [];
+    const order = chronological(data.sessions.filter(s => s.id === data.active?.sessionId || s.sets.some(set => set.reps.length))).map(s => s.id);
     const task = this.queue.catch(() => {}).then(async () => {
       const transaction = this.database.transaction(["meta", "sessions"], "readwrite");
       const done = completed(transaction);

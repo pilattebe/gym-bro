@@ -1,6 +1,7 @@
 name: Deploy Gym Bro to GitHub Pages
 
 on:
+  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,11 +12,32 @@ permissions:
   id-token: write
 
 concurrency:
-  group: github-pages
+  group: github-pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install test runner and browsers
+        run: |
+          python -m pip install uv
+          uv run --with 'playwright>=1.57,<2' python -m playwright install --with-deps chromium webkit
+      - name: Check mobile browser regressions
+        run: uv run tests/test_app.py -q
+      - name: Check packaging
+        run: python tests/test_build.py -q
   deploy:
+    needs: checks
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

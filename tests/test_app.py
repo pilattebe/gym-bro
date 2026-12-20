@@ -119,6 +119,7 @@ class BrowserTests(unittest.TestCase):
     def navigate(self, name):
         if self.page.locator("dialog[open]").count():
             self.page.get_by_role("button", name="Close dialog", exact=True).click()
+            self.page.wait_for_function("!location.hash.includes('session=') && !location.hash.includes('setup=')")
         self.page.locator(".mobile-nav").get_by_role("button", name=name, exact=True).click()
 
     def phone_viewport(self, width, height, top, bottom, side):
@@ -203,15 +204,15 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_label("Load (kg)", exact=True).fill("42.5")
         self.page.get_by_role("button", name="Apply load").click()
         self.page.get_by_role("button", name="Correct missed rep", exact=False).click()
-        expect(self.page.locator("#rep-count")).to_have_text("3")
+        expect(self.page.locator("#rep-count")).to_have_text("1")
         self.page.get_by_role("button", name="Undo last rep", exact=False).click()
-        expect(self.page.locator("#rep-count")).to_have_text("2")
+        expect(self.page.locator("#rep-count")).to_have_text("0")
         self.page.get_by_role("button", name="Finish set", exact=False).click()
         expect(self.page.locator("#rep-count")).to_have_text(re.compile(r"0:0[0-4]"))
         self.assertGreater(self.state()["active"]["restRemaining"], 25)
         self.page.get_by_role("button", name="Increase load", exact=True).click()
         self.assertEqual(self.state()["sessions"][0]["sets"][0]["load"], 27.2)
-        self.assertEqual([r["load"] for r in self.state()["sessions"][0]["sets"][0]["reps"]], [27.2, 27.2])
+        self.assertTrue(all("load" not in r for r in self.state()["sessions"][0]["sets"][0]["reps"]))
         self.page.get_by_role("button", name="Resume", exact=True).click()
         self.page.evaluate("settle(18000);cycle(20000,2)")
         expect(self.page.locator("#rep-count")).to_have_text("1")
@@ -290,7 +291,7 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Delete whole set").click()
         expect(self.page.locator("dialog")).to_contain_text("Other sets remain")
         self.page.get_by_role("button", name="Delete set", exact=True).click()
-        self.assertEqual(self.state()["sessions"][0]["sets"], [])
+        self.assertEqual(self.state()["sessions"], [])
 
     def test_reload_recovers_paused_workout(self):
         self.start()
@@ -1700,13 +1701,15 @@ class BrowserTests(unittest.TestCase):
         self.manual_rep()
         self.finish()
         s = self.state()["sessions"][0]
-        reps = s["sets"][0]["reps"]
-        self.assertEqual([r["load"] for r in reps], [27.2, 34])
+        reps = [r for set_ in s["sets"] for r in set_["reps"]]
+        self.assertEqual([set_["load"] for set_ in s["sets"]], [27.2, 34])
+        self.assertEqual([len(set_["reps"]) for set_ in s["sets"]], [1, 1])
+        self.assertTrue(all("load" not in r for r in reps))
         self.assertEqual([r["positions"][0]["value"] for r in reps], ["1", "6"])
         self.assertEqual(len(reps[0]["positions"]), 4)
         self.assertNotIn("Private machine reminder", json.dumps(s))
-        expect(self.page.locator(".rep-chips")).to_contain_text("Seat: 1")
-        expect(self.page.locator(".rep-chips")).to_contain_text("Seat: 6")
+        expect(self.page.locator(".session-dialog")).to_contain_text("Seat: 1")
+        expect(self.page.locator(".session-dialog")).to_contain_text("Seat: 6")
         self.page.screenshot(path=str(ROOT / f"tests/positions-history-{self.browser_name}.png"))
 
     def test_automatic_adjustment_blocked_during_a_cycle(self):
@@ -1720,7 +1723,9 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.locator("#rep-count")).to_have_text("1")
         expect(self.page.get_by_role("button", name="Increase load", exact=True)).to_be_enabled()
         self.page.get_by_role("button", name="Increase load", exact=True).click()
-        self.assertEqual(self.state()["sessions"][0]["sets"][0]["reps"][0]["load"], 27.2)
+        self.assertEqual(self.state()["sessions"][0]["sets"][0]["load"], 27.2)
+        self.assertTrue(self.state()["active"]["blocked"])
+        self.assertEqual(self.state()["active"]["setIndex"], 1)
 
     def test_zero_rep_sets_never_enter_saved_history(self):
         self.start(manual=True)
@@ -1757,8 +1762,10 @@ class BrowserTests(unittest.TestCase):
 
     def test_local_training_dates_and_browser_navigation(self):
         result = self.page.evaluate("""async()=>{
-          const {defaults,migrate,localDate}=await import('./store.js');
-          const d=defaults();d.sessions=[{id:'date-session',exerciseId:d.exercises[0].id,date:'2026-12-18T23:30:00.000Z',completedAt:'2026-12-18T23:35:00.000Z',sets:[]}];
+          const {defaults,migrate,localDate,makeSet}=await import('./store.js');
+          const d=defaults(),set=makeSet(d.exercises[0]);
+          Object.assign(set,{duration:1000,finished:true,reps:[{id:'date-rep',at:1000,duration:1000,source:'manual'}]});
+          d.sessions=[{id:'date-session',exerciseId:d.exercises[0].id,date:'2026-12-18T23:30:00.000Z',completedAt:'2026-12-18T23:35:00.000Z',sets:[set]}];
           migrate(d);return {date:d.sessions[0].trainingDate,expected:localDate(d.sessions[0].date)};
         }""")
         self.assertEqual(result["date"], result["expected"])
@@ -1813,7 +1820,7 @@ class BrowserTests(unittest.TestCase):
           const a=new Persistence(),b=new Persistence();
           await a.open();await b.open();const original=await a.read();await b.read();
           const changed=structuredClone(original);changed.settings.goals='Atomic replacement';
-          changed.sessions[0].sets[0].reps[0].load=999;
+          changed.sessions[0].sets[0].load=999;
           const put=IDBObjectStore.prototype.put;let failed=false,stale=false;
           IDBObjectStore.prototype.put=function(...args){
             if(this.name==='sessions')throw new Error('Simulated session storage failure');
@@ -1832,7 +1839,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(result["afterFailure"], result["original"])
         self.assertTrue(result["stale"])
         self.assertEqual(result["afterStale"]["settings"]["goals"], "Atomic replacement")
-        self.assertEqual(result["afterStale"]["sessions"][0]["sets"][0]["reps"][0]["load"], 999)
+        self.assertEqual(result["afterStale"]["sessions"][0]["sets"][0]["load"], 999)
 
     def test_failed_import_preserves_displayed_and_saved_data(self):
         self.start(manual=True)
@@ -1982,6 +1989,263 @@ class BrowserTests(unittest.TestCase):
             expect(page.locator("dialog")).not_to_be_visible()
         finally:
             context.close()
+
+    def test_load_changes_split_sets_and_rest_only_prepares_next_load(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Increase load", exact=True).click()
+        expect(self.page.locator("#rep-count")).to_have_text("0")
+        self.assertEqual(self.state()["active"]["setIndex"], 1)
+        self.page.get_by_role("button", name="Increase load", exact=True).click()
+        self.assertEqual(self.state()["active"]["setIndex"], 1)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Rest", exact=True).click()
+        self.page.get_by_role("button", name="Increase load", exact=True).click()
+        saved = self.state()
+        self.assertEqual(saved["active"]["phase"], "rest")
+        self.assertEqual([s["load"] for s in saved["sessions"][0]["sets"]], [27.2, 40.8])
+        self.page.get_by_role("button", name="Resume", exact=True).click()
+        self.manual_rep()
+        self.finish()
+        saved = self.state()
+        self.assertEqual([s["load"] for s in saved["sessions"][0]["sets"]], [27.2, 40.8, 47.6])
+        self.assertTrue(all("load" not in r for s in saved["sessions"][0]["sets"] for r in s["reps"]))
+        expect(self.page.locator(".set-history").nth(2)).to_contain_text("47.6 kg")
+        self.page.screenshot(path=str(ROOT / f"tests/set-load-history-{self.browser_name}.png"))
+        self.page.reload()
+        self.assertEqual([s["load"] for s in self.state()["sessions"][0]["sets"]], [27.2, 40.8, 47.6])
+
+    def test_legacy_mixed_load_sets_split_without_losing_reps(self):
+        result = self.page.evaluate("""async()=>{
+          const {defaults,makeSet,migrate,validate,merge,snapshot}=await import('./store.js');
+          const d=defaults(),e=d.exercises[0],set=makeSet(e);
+          Object.assign(set,{duration:4000,finished:true,effort:7,reps:[30,40,30].map((load,i)=>({
+            id:'legacy-rep-'+i,at:(i+1)*1000,duration:1000,source:'manual',load,positions:[{id:'seat',label:'Seat',value:String(i)}]}))});
+          d.sessions=[{id:'legacy-session',exerciseId:e.id,date:'2026-12-18T12:00:00Z',completedAt:'2026-12-18T12:05:00Z',sets:[set]}];
+          const original=structuredClone(d),first=migrate(validate(d)),before=JSON.stringify(first);
+          migrate(first);const once=merge(first,original),twice=merge(once,original);
+          const empty=defaults();empty.planSession={id:'empty-plan',completedAt:null};
+          empty.plan=[{id:'empty-item',state:'completed',exerciseId:e.id,sets:5,target:10,load:30,rest:60}];
+          empty.sessions=[{...original.sessions[0],sets:[],planId:'empty-plan',planItemId:'empty-item'}];
+          const emptyPlan=migrate(validate(empty));
+          return {data:snapshot(first),stable:JSON.stringify(first)===before,counts:[once.sessions.length,twice.sessions.length],
+            emptyPlan:{sessions:emptyPlan.sessions.length,state:emptyPlan.plan[0].state}};
+        }""")
+        sets = result["data"]["sessions"][0]["sets"]
+        self.assertEqual([s["load"] for s in sets], [30, 40, 30])
+        self.assertEqual([s["duration"] for s in sets], [1000, 1000, 2000])
+        self.assertEqual([r["id"] for s in sets for r in s["reps"]], ["legacy-rep-0", "legacy-rep-1", "legacy-rep-2"])
+        self.assertTrue(all("load" not in r and r["at"] == 1000 for s in sets for r in s["reps"]))
+        self.assertEqual(sets[-1]["effort"], 7)
+        self.assertTrue(result["stable"])
+        self.assertEqual(result["counts"], [1, 1])
+        self.assertEqual(result["emptyPlan"], {"sessions": 0, "state": "pending"})
+
+    def test_blank_positions_rejected_and_invalid_snapshots_not_committed(self):
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Edit Seated Row", exact=True).click()
+        self.page.get_by_text("Advanced settings", exact=True).click()
+        self.page.get_by_label("Setting name", exact=True).fill("   ")
+        self.page.get_by_role("button", name="Save exercise", exact=True).click()
+        expect(self.page.locator("#toast")).to_contain_text("Give every machine position a name")
+        self.assertEqual(next(e for e in self.state()["exercises"] if e["name"] == "Seated Row")["positions"][0]["label"], "Seat")
+        result = self.page.evaluate("""async()=>{
+          const {Persistence}=await import('./persistence.js');
+          const p=new Persistence();await p.open();const before=await p.read(),bad=structuredClone(before);
+          bad.exercises[0].positions[0].label='';let error;
+          try{await p.write(bad)}catch(e){error=e.message}
+          const after=await p.read();p.channel?.close();p.database.close();
+          return {before,after,error};
+        }""")
+        self.assertEqual(result["before"], result["after"])
+        self.assertEqual(result["error"], "Invalid machine positions.")
+
+    def test_failed_history_save_survives_settings_save_until_full_retry(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        wait_for_saved(self.page, "async()=> {const s=(await savedState()).sessions[0];return s?.nextExercise?.status && s.nextExercise.status !== 'pending'}")
+        self.page.get_by_role("button", name="Edit set", exact=False).click()
+        self.page.evaluate("""()=>{
+          const put=IDBObjectStore.prototype.put;window.restoreAuditStorage=()=>{IDBObjectStore.prototype.put=put};
+          IDBObjectStore.prototype.put=function(...args){if(this.name==='sessions')throw new Error('Simulated history failure');return put.apply(this,args)};
+        }""")
+        self.page.get_by_label("Actual load (kg)", exact=True).fill("50")
+        self.page.get_by_role("button", name="Save corrections", exact=True).click()
+        expect(self.page.locator("#storage-warning")).to_contain_text("could not be saved")
+        self.navigate("Settings")
+        self.page.get_by_role("textbox", name="Training goals").fill("Retry the complete workout too")
+        self.state()
+        expect(self.page.locator("#save-status")).to_have_text("Unsaved changes")
+        self.assertEqual(self.state()["sessions"][0]["sets"][0]["load"], 27.2)
+        self.page.evaluate("restoreAuditStorage()")
+        self.page.get_by_role("button", name="Retry saving", exact=True).click()
+        expect(self.page.locator("#save-status")).to_have_text("Saved on device")
+        saved = self.state()
+        self.assertEqual(saved["sessions"][0]["sets"][0]["load"], 50)
+        self.assertEqual(saved["settings"]["goals"], "Retry the complete workout too")
+        self.page.reload()
+        self.navigate("History")
+        expect(self.page.locator(".session-load")).to_contain_text("50")
+
+    def test_older_imports_do_not_replace_previous_workout_or_recent_order(self):
+        self.page.evaluate("""async()=>{
+          const {defaults,makeSet,migrate,merge,validate}=await import('./store.js'),{Persistence}=await import('./persistence.js');
+          const current=defaults(),incoming=defaults(),e=current.exercises.find(e=>e.name==='Seated Row');
+          const make=(id,date,load)=>{const set=makeSet(e);Object.assign(set,{load,finished:true,duration:1000,
+            reps:[{id:id+'rep',at:1000,duration:1000,source:'manual'}]});
+            return {id,exerciseId:e.id,date:date+'T12:00:00Z',completedAt:date+'T12:05:00Z',sets:[set],difficulty:5}};
+          current.sessions=[make('later','2026-12-19',50)];incoming.sessions=[make('earlier','2026-12-01',20)];
+          const p=new Persistence();await p.open();await p.replace(validate(merge(migrate(current),migrate(incoming))));p.channel?.close();p.database.close();
+        }""")
+        self.page.goto(URL + "/#/history")
+        expect(self.page.locator(".session-row").first).to_contain_text("Dec 19")
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Start Seated Row", exact=True).click()
+        expect(self.page.locator(".previous-workout")).to_contain_text("Dec 19")
+        expect(self.page.locator(".previous-workout")).to_contain_text("50 kg")
+        result = self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');const d=await savedState();d.sessions.reverse();
+          return (await new LocalCoach().ask('Review my progress',d)).message;
+        }""")
+        self.assertIn("50 vs 20 kg", result)
+
+    def test_older_queued_save_does_not_clear_a_newer_failed_save(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        wait_for_saved(self.page, "async()=> {const s=(await savedState()).sessions[0];return s?.nextExercise?.status && s.nextExercise.status !== 'pending'}")
+        self.page.evaluate("""async()=>{
+          const {Persistence}=await import('./persistence.js'),write=Persistence.prototype.write;
+          window.restoreAuditStorage=()=>{Persistence.prototype.write=write};let calls=0;
+          Persistence.prototype.write=function(...args){
+            if(++calls===1)return new Promise(resolve=>{window.releaseOlderSave=resolve});
+            return Promise.reject(new Error('Newer save failed'));
+          };
+        }""")
+        self.page.get_by_role("button", name="Edit set", exact=False).click()
+        self.page.get_by_label("Actual load (kg)", exact=True).fill("50")
+        self.page.get_by_role("button", name="Save corrections", exact=True).click()
+        self.navigate("Settings")
+        self.page.get_by_role("textbox", name="Training goals").fill("Preserve the newer failed save")
+        expect(self.page.locator("#storage-warning")).to_contain_text("Newer save failed")
+        self.page.evaluate("releaseOlderSave()")
+        expect(self.page.locator("#save-status")).to_have_text("Unsaved changes")
+        self.page.evaluate("restoreAuditStorage()")
+        self.page.get_by_role("button", name="Retry saving", exact=True).click()
+        expect(self.page.locator("#save-status")).to_have_text("Saved on device")
+        saved = self.state()
+        self.assertEqual(saved["sessions"][0]["sets"][0]["load"], 50)
+        self.assertEqual(saved["settings"]["goals"], "Preserve the newer failed save")
+
+    def test_backup_reminder_threshold_and_export_clear(self):
+        self.page.evaluate("""async()=>{
+          const {defaults,makeSet}=await import('./store.js'),{Persistence}=await import('./persistence.js');
+          const d=defaults(),e=d.exercises[0],set=makeSet(e);
+          Object.assign(set,{finished:true,duration:100000,reps:Array.from({length:100},(_,i)=>({
+            id:'backup-rep-'+i,at:(i+1)*1000,duration:1000,source:'manual'}))});
+          d.sessions=[{id:'backup-session',exerciseId:e.id,date:'2026-12-18T12:00:00Z',completedAt:'2026-12-18T12:05:00Z',sets:[set]}];
+          const p=new Persistence();await p.open();await p.replace(d);p.channel?.close();p.database.close();
+        }""")
+        self.page.reload()
+        expect(self.page.locator(".backup-reminder")).to_contain_text("No backup exported yet")
+        self.page.locator(".backup-reminder").scroll_into_view_if_needed()
+        self.page.screenshot(path=str(ROOT / f"tests/backup-reminder-{self.browser_name}.png"))
+        with self.page.expect_download():
+            self.page.get_by_role("button", name="Export backup", exact=True).click()
+        expect(self.page.locator(".backup-reminder")).to_have_count(0)
+        self.assertEqual(self.state()["settings"]["backupReps"], 100)
+        self.page.reload()
+        expect(self.page.locator(".backup-reminder")).to_have_count(0)
+
+    def test_setup_back_forward_and_machine_reminders(self):
+        self.navigate("Exercises")
+        self.page.get_by_role("button", name="Edit Seated Row", exact=True).click()
+        self.page.get_by_text("Advanced settings", exact=True).click()
+        self.page.get_by_label("Machine notes", exact=True).fill("Grip flat.\nCheck the handle.")
+        self.page.get_by_label("Position", exact=True).fill("3")
+        self.page.get_by_role("button", name="Save exercise", exact=True).click()
+        self.page.get_by_role("button", name="Start Seated Row", exact=True).click()
+        expect(self.page.locator(".machine-reminders")).to_contain_text("Seat: 3")
+        expect(self.page.locator(".machine-reminders")).to_contain_text("Grip flat.")
+        self.assertIn("setup=matrix-seated-row", self.page.evaluate("location.hash"))
+        self.page.go_back()
+        expect(self.page.locator("dialog")).not_to_be_visible()
+        expect(self.page.get_by_role("heading", name="Built around you.")).to_be_visible()
+        self.page.go_forward()
+        expect(self.page.locator("#setup-form")).to_be_visible()
+        self.page.screenshot(path=str(ROOT / f"tests/setup-reminders-{self.browser_name}.png"))
+
+    def test_empty_workouts_removed_and_targeted_deletion_can_be_undone(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        original = self.state()["sessions"][0]
+        self.page.get_by_role("button", name="Edit set", exact=False).click()
+        self.page.get_by_role("button", name="Delete whole set", exact=True).click()
+        self.page.get_by_role("button", name="Delete set", exact=True).click()
+        self.assertEqual(self.state()["sessions"], [])
+        expect(self.page.locator(".session-row")).to_have_count(0)
+        self.page.get_by_role("button", name="Undo", exact=True).click()
+        self.assertEqual(self.state()["sessions"][0]["sets"], original["sets"])
+        expect(self.page.locator(".session-dialog")).to_be_visible()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.page.get_by_role("button", name="Discard workout", exact=True).click()
+        self.assertEqual(self.state()["sessions"], [])
+        self.page.get_by_role("button", name="Undo", exact=True).click()
+        self.assertEqual(self.state()["sessions"][0]["id"], original["id"])
+
+    def test_import_preview_counts_duplicates_and_conflicts_and_backup_freshness(self):
+        self.start(manual=True)
+        self.manual_rep()
+        self.finish()
+        self.navigate("Settings")
+        with self.page.expect_download() as info:
+            self.page.get_by_role("button", name="Export complete backup", exact=True).click()
+        backup = json.loads(Path(info.value.path()).read_text())
+        expect(self.page.locator("#backup-freshness")).to_contain_text("0 new recorded reps")
+        self.page.locator("#import-file").set_input_files({"name": "repeat.json", "mimeType": "application/json", "buffer": json.dumps(backup).encode()})
+        expect(self.page.locator("#import-changes")).to_contain_text("29 skipped duplicates")
+        expect(self.page.locator("#import-changes")).to_contain_text("1 skipped duplicates")
+        self.page.get_by_role("button", name="Close dialog", exact=True).click()
+        backup["sessions"][0]["sets"][0]["load"] = 50
+        self.page.locator("#import-file").set_input_files({"name": "conflict.json", "mimeType": "application/json", "buffer": json.dumps(backup).encode()})
+        expect(self.page.locator("#import-changes")).to_contain_text("1 copied conflicts")
+        self.page.screenshot(path=str(ROOT / f"tests/import-preview-{self.browser_name}.png"))
+        self.page.get_by_role("combobox", name="Import mode").select_option("replace")
+        expect(self.page.locator("#import-changes")).to_contain_text("Replace 29 current exercises and 1 workouts")
+
+    def test_final_json_coach_context_retains_eligible_exercises(self):
+        result = self.page.evaluate("""async()=>{
+          const {boundedMessages,promptContext,RULES}=await import('./coach.js'),{defaults}=await import('./store.js');
+          const d=defaults();const source={...promptContext(d),eligibleIndices:[25,28]};
+          source.exercises=Array.from({length:500},(_,i)=>[i,'Exercise '+i,'Back',20,5,10,5,60,false,'long'.repeat(5000)]);
+          const messages=boundedMessages([{role:'system',content:RULES},{role:'user',content:JSON.stringify(source)}],60);
+          return {context:JSON.parse(messages[1].content),bytes:messages.reduce((n,m)=>n+new TextEncoder().encode(m.content).length,0)};
+        }""")
+        self.assertEqual(result["context"]["eligibleIndices"], [25, 28])
+        self.assertEqual([e[0] for e in result["context"]["exercises"][:2]], [25, 28])
+        self.assertLessEqual(result["bytes"], 4096 - 120 - 256)
+
+    def test_saved_data_advice_is_immediate_while_model_load_is_pending(self):
+        self.page.evaluate("""async()=>{
+          const {LocalCoach}=await import('./coach.js');
+          LocalCoach.prototype.enable=function(){this.loading=true;this.loadingPromise=new Promise(resolve=>{
+            window.releaseAuditModel=()=>{this.loading=false;this.loadingPromise=null;resolve()};
+          });return this.loadingPromise};
+          Object.defineProperty(navigator,'gpu',{value:{},configurable:true});
+        }""")
+        self.navigate("Coach")
+        self.page.wait_for_function("window.releaseAuditModel !== undefined")
+        self.navigate("Overview")
+        self.start(manual=True)
+        self.manual_rep()
+        self.page.get_by_role("button", name="Rest", exact=True).click()
+        expect(self.page.locator("#set-advice")).to_contain_text("Saved-data review")
+        self.finish()
+        expect(self.page.locator("dialog .next-exercise")).to_contain_text("Saved-data suggestion")
+        self.assertEqual(self.state()["sessions"][0]["sets"][0]["coach"]["status"], "ready")
+        self.page.evaluate("releaseAuditModel()")
 
 class WebKitTests(BrowserTests):
     browser_name = "webkit"

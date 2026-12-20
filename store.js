@@ -10,6 +10,10 @@ export function localDate(value = new Date()) {
 export function makeSet(values) {
   return { id: uid(), target: values.target, load: values.load, rest: values.rest, restTaken: 0, reps: [], duration: 0, finished: false };
 }
+export function chronological(sessions) {
+  return [...sessions].sort((a, b) => (a.trainingDate || localDate(a.date)).localeCompare(b.trainingDate || localDate(b.date))
+    || Date.parse(a.date) - Date.parse(b.date));
+}
 export function recoverActive(data) {
   const a = data.active;
   if (!a) return data;
@@ -30,6 +34,7 @@ export function snapshot(data) {
       out.active.setIndex = current?.reps.length ? s.sets.findIndex(set => set.id === current.id) : s.sets.length;
     } else s.sets = s.sets.filter(set => set.reps.length);
   }
+  out.sessions = chronological(out.sessions.filter(s => s.id === out.active?.sessionId || s.sets.length));
   return out;
 }
 export function defaults() {
@@ -62,15 +67,47 @@ export function migrate(data) {
   for (const [key, value] of Object.entries(defaults().settings)) data.settings[key] ??= value;
   for (const s of data.sessions) {
     s.trainingDate ??= localDate(s.date);
-    for (const set of s.sets) for (const rep of set.reps) {
-      rep.load ??= set.load;
-      rep.positions ??= [];
-    }
+    const activeIndex = s.id === data.active?.sessionId ? data.active.setIndex : -1;
+    const sets = [];
+    s.sets.forEach((set, index) => {
+      const groups = [];
+      for (const rep of set.reps) {
+        const load = rep.load ?? set.load;
+        if (!groups.length || groups.at(-1).load !== load) groups.push({ load, reps: [] });
+        const { load: legacyLoad, ...record } = rep;
+        groups.at(-1).reps.push({ ...record, positions: rep.positions || [] });
+      }
+      if (!groups.length) groups.push({ load: set.load, reps: [] });
+      let offset = 0;
+      groups.forEach((group, n) => {
+        const end = n === groups.length - 1 ? set.duration : group.reps.at(-1).at;
+        const record = { ...set, id: n ? uid() : set.id, load: group.load,
+          duration: Math.max(0, end - offset), reps: group.reps.map(r => ({ ...r, at: r.at - offset })),
+          finished: n < groups.length - 1 || set.finished };
+        if (groups.length > 1) {
+          // Advice about the old mixed-load set no longer describes these sets.
+          delete record.coach;
+          if (n < groups.length - 1) { record.restTaken = 0; delete record.effort; }
+        }
+        sets.push(record); offset = end;
+      });
+      if (index === activeIndex) {
+        data.active.setIndex = sets.length - 1;
+        data.active.elapsed = sets.at(-1).duration;
+      }
+    });
+    s.sets = sets;
     if (s.id !== data.active?.sessionId) s.sets = s.sets.filter(set => set.reps.length);
   }
+  const emptySessions = data.sessions.filter(s => s.id !== data.active?.sessionId && !s.sets.length);
+  data.sessions = chronological(data.sessions.filter(s => s.id === data.active?.sessionId || s.sets.length));
   data.planSession ??= data.plan.length ? { id: uid(), completedAt: null } : null;
   for (const item of data.plan) {
     item.id ??= uid(); item.state ??= "pending";
+    if (item.state === "completed" && emptySessions.some(s => s.planId === data.planSession?.id && s.planItemId === item.id && s.exerciseId === item.exerciseId)
+      && !data.sessions.some(s => s.completedAt && s.sets.length && s.planId === data.planSession?.id && s.planItemId === item.id)) {
+      item.state = data.planSession.completedAt ? "skipped" : "pending";
+    }
     if (item.state === "active" && !data.sessions.some(s => s.id === data.active?.sessionId && s.planId === data.planSession?.id && s.planItemId === item.id)) {
       item.state = data.sessions.some(s => s.completedAt && s.sets.length && s.planId === data.planSession?.id && s.planItemId === item.id) ? "completed" : "pending";
     }
@@ -167,6 +204,8 @@ export function validate(data) {
   assert(p.mode === undefined || ["auto", "manual"].includes(p.mode), "Invalid input mode.");
   assert(p.inactivity === undefined || bounds(p.inactivity, 0, 30), "Invalid inactivity timeout.");
   for (const k of ["voice", "coachAutoLoad"]) assert(p[k] === undefined || typeof p[k] === "boolean", "Invalid automatic preferences.");
+  assert(p.lastBackupAt === undefined || (text(p.lastBackupAt, 100) && Number.isFinite(Date.parse(p.lastBackupAt))), "Invalid backup date.");
+  assert(p.backupReps === undefined || (Number.isInteger(p.backupReps) && p.backupReps >= 0), "Invalid backup size.");
   assert(Array.isArray(data.conversation) && data.conversation.length <= 2000 && data.conversation.every(m => ["user", "assistant"].includes(m.role) && text(m.content) && Number.isFinite(Date.parse(m.date))), "Invalid coach conversation.");
   const proposalIds = new Set();
   for (const m of data.conversation) {
@@ -218,8 +257,10 @@ export function load() {
     return { data: defaults(), error: "Saved data could not be read. It has been preserved. Export the original file before replacing it.", damaged: true, raw };
   }
 }
-export function merge(current, incoming) {
-  const out = structuredClone(current);
+export function merge(current, incoming, report = null) {
+  const out = migrate(structuredClone(current));
+  incoming = migrate(structuredClone(incoming));
+  if (report) Object.assign(report, { exercises: { added: 0, skipped: 0, conflicts: 0 }, sessions: { added: 0, skipped: 0, conflicts: 0 } });
   const stable = value => JSON.stringify(value, function(key, item) {
     if (item && typeof item === "object" && !Array.isArray(item)) return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)));
     return item;
@@ -229,8 +270,10 @@ export function merge(current, incoming) {
   const exerciseMap = new Map();
   for (const e of incoming.exercises) {
     const matching = out.exercises.find(x => same(withoutId(x), withoutId(e)));
-    if (matching) { exerciseMap.set(e.id, matching.id); continue; }
-    const id = out.exercises.some(x => x.id === e.id) ? uid() : e.id;
+    if (matching) { exerciseMap.set(e.id, matching.id); if (report) report.exercises.skipped++; continue; }
+    const conflict = out.exercises.some(x => x.id === e.id);
+    const id = conflict ? uid() : e.id;
+    if (report) report.exercises[conflict ? "conflicts" : "added"]++;
     out.exercises.push({ ...e, id }); exerciseMap.set(e.id, id);
   }
   const canonicalSession = s => ({
@@ -238,7 +281,7 @@ export function merge(current, incoming) {
     trainingDate: s.trainingDate || localDate(s.date),
     sets: s.sets.filter(set => set.reps.length).map(set => ({
       ...withoutId(set), finished: true,
-      reps: set.reps.map(r => ({ ...withoutId(r), load: r.load ?? set.load, positions: r.positions || [] })),
+      reps: set.reps.map(r => ({ ...withoutId(r), positions: r.positions || [] })),
       coach: set.coach ? { ...set.coach, suggestions: set.coach.suggestions.map(withoutId) } : undefined
     }))
   });
@@ -257,7 +300,8 @@ export function merge(current, incoming) {
       }))
     };
     const existing = out.sessions.find(x => same(canonicalSession(x), canonicalSession(mapped)));
-    if (existing) { sessionMap.set(s.id, existing.id); continue; }
+    if (existing) { sessionMap.set(s.id, existing.id); if (report) report.sessions.skipped++; continue; }
+    if (report) report.sessions[out.sessions.some(x => x.id === s.id) ? "conflicts" : "added"]++;
     const record = {
       ...mapped, id: out.sessions.some(x => x.id === s.id) ? uid() : s.id,
       sets: mapped.sets.map(set => ({
@@ -301,6 +345,5 @@ export function recap(set) {
   const count = set.reps.length;
   const durations = set.reps.filter(r => r.source === "motion" && r.duration > 0).map(r => r.duration);
   const cadence = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length / 1000 : null;
-  const loads = [...new Set(set.reps.map(r => r.load ?? set.load))];
-  return `${count}/${set.target} reps at ${loads.length > 1 ? `${Math.min(...loads)}-${Math.max(...loads)}` : loads[0] ?? set.load} kg. ${count >= set.target ? "Target reached." : `${set.target - count} reps short of target.`}${cadence ? ` Approx. ${cadence.toFixed(1)}s per detected rep.` : ""}`;
+  return `${count}/${set.target} reps at ${set.load} kg. ${count >= set.target ? "Target reached." : `${set.target - count} reps short of target.`}${cadence ? ` Approx. ${cadence.toFixed(1)}s per detected rep.` : ""}`;
 }
