@@ -6,9 +6,11 @@
 import json
 import os
 import re
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from urllib.request import urlopen
@@ -956,6 +958,61 @@ class BrowserTests(unittest.TestCase):
                 self.assertGreaterEqual(box["y"], top)
                 self.assertLessEqual(box["y"] + box["height"], height - bottom + 1)
             self.assertTrue(self.page.locator("dialog").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+
+    def test_pwa_update_refreshes_a_warm_stylesheet_cache(self):
+        stage = {"version": 1}
+
+        class Handler(SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(ROOT), **kwargs)
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/":
+                    content = b"<!doctype html><link rel='stylesheet' href='/styles.css'><body>Update test</body>"
+                    kind, policy = "text/html", "no-cache"
+                elif path == "/styles.css":
+                    content = (ROOT / "styles.css").read_bytes() + f"\nbody{{--pwa-update-test:{stage['version']}}}".encode()
+                    kind, policy = "text/css", "public, max-age=3600"
+                elif path == "/sw.js":
+                    content = re.sub(r'const CACHE = "[^"]+";', f'const CACHE = "gym-bro-shell-http-test-{stage["version"]}";', (ROOT / "sw.js").read_text()).encode()
+                    kind, policy = "text/javascript", "no-cache"
+                else:
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Cache-Control", policy)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        page = self.context.new_page()
+        try:
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            page.wait_for_function("getComputedStyle(document.body).getPropertyValue('--pwa-update-test').trim()==='1'")
+            page.evaluate("async()=>{await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;}")
+            page.wait_for_function("navigator.serviceWorker.controller!==null")
+            stage["version"] = 2
+            page.evaluate("async()=>{const r=await navigator.serviceWorker.getRegistration();await r.update();}")
+            wait_for_saved(page, "async()=>!!(await navigator.serviceWorker.getRegistration()).waiting")
+            page.evaluate("async()=>{const r=await navigator.serviceWorker.getRegistration();r.waiting.postMessage({kind:'activate-update'});}")
+            wait_for_saved(page, """async()=>{
+              const r=await navigator.serviceWorker.getRegistration();
+              return r.active?.state==='activated'&&!r.waiting&&!(await caches.keys()).includes('gym-bro-shell-http-test-1');
+            }""")
+            page.reload()
+            page.wait_for_function("getComputedStyle(document.body).getPropertyValue('--pwa-update-test').trim()==='2'", timeout=5000)
+        finally:
+            page.close()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_mobile_editor_actions_and_long_dialog_titles_do_not_overflow(self):
         self.navigate("Exercises")
