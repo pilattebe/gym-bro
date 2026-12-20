@@ -47,7 +47,20 @@ const planItem = z.object({
   id: id.optional(),
   state: z.enum(["pending", "active", "completed", "skipped"]).optional(),
 });
-const plan = z.object({ type: z.literal("plan"), items: z.array(planItem).min(1).max(20) });
+const calendarDate = z
+  .string()
+  .refine(
+    (value) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(value).toISOString().slice(0, 10) === value,
+  );
+const plan = z.object({
+  type: z.literal("plan"),
+  items: z.array(planItem).min(1).max(20),
+  name: z.string().trim().min(1).max(100).optional(),
+  plannedDate: calendarDate.nullable().optional(),
+});
 const numericProposal = numeric.extend(decision);
 const proposal = z.discriminatedUnion("type", [
   numericProposal,
@@ -58,14 +71,6 @@ const status = z.enum(["pending", "ready", "unavailable"]);
 const phase = z.enum(["tracking", "paused", "rest", "ready"]);
 const mode = z.enum(["auto", "manual"]);
 const date = z.string().refine((v) => Number.isFinite(Date.parse(v)));
-const calendarDate = z
-  .string()
-  .refine(
-    (value) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-      Number.isFinite(Date.parse(value)) &&
-      new Date(value).toISOString().slice(0, 10) === value,
-  );
 const sessionExercise = z.object({
   ...setup,
   id,

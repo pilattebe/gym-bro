@@ -56,6 +56,8 @@ export interface ExerciseSuggestion {
 export interface PlanSuggestion {
   type: "plan";
   items: ExercisePlanItem[];
+  name?: string;
+  plannedDate?: string | null;
 }
 export type Suggestion = NumericSuggestion | ExerciseSuggestion | PlanSuggestion;
 export type NumericProposal = NumericSuggestion & ProposalDecision;

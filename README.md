@@ -133,7 +133,12 @@ Back/Forward navigation remain supported.
 
 ## Local coach and privacy
 
-Saved-data reviews and next-exercise recommendations are available immediately.
+Saved-data plans, reviews, and next-exercise recommendations are available immediately.
+Session requests preserve muscle groups and dates, including today, tomorrow,
+weekdays, and ISO dates. Corrections retain the previously requested date.
+Model choices are limited to matching available exercises; invalid choices use
+a saved-data plan instead. Accepting a plan queues its name and date without
+starting training.
 The optional model can enhance unanswered advice without blocking tracking.
 WebLLM 0.2.84 uses Qwen2.5-0.5B locally, prefers worker WebGPU, and falls back to
 foreground WebGPU. It selects float16 or float32 according to adapter support.

@@ -25,7 +25,11 @@ export interface NavigateOptions {
 export type DialogSubmit = (data: FormData, form: HTMLFormElement) => void | Promise<void>;
 export interface AppCommands {
   handleSessionAction: (action: string, button: HTMLElement) => boolean;
-  queueSessionPlan: (items: ExercisePlanItem[], name?: string) => GymSession;
+  queueSessionPlan: (
+    items: ExercisePlanItem[],
+    name?: string,
+    plannedDate?: string | null,
+  ) => GymSession;
   notify: (message: string) => void;
   offerUndo: (message: string, restore: () => boolean | void) => void;
   save: (invalidate?: boolean, scope?: string | null | undefined) => Promise<boolean>;

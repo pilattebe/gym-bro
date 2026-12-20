@@ -541,7 +541,7 @@ export function createCoachingController(
         "This adds the proposed exercises to your upcoming sessions. It will not start a workout or change recorded sets. You can edit the session before starting.",
         "Accept plan",
         () => {
-          const gym = queueSessionPlan(s.items);
+          const gym = queueSessionPlan(s.items, s.name, s.plannedDate);
           gym.proposalId = s.id;
           if (runtime.data.planSession?.id === gym.id) runtime.data.planSession.proposalId = s.id;
           recordProposalDecision(

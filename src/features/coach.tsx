@@ -27,7 +27,7 @@ export function createCoachViews(context: () => ViewContext) {
                 {" Your coach"}
               </h2>
               <span class={"badge"}>
-                {coach.engine ? "ON-DEVICE" : coach.loading ? "LOADING" : "UNAVAILABLE"}
+                {coach.engine ? "ON-DEVICE" : coach.loading ? "LOADING" : "SAVED DATA"}
               </span>
             </div>
             {"\n    "}
@@ -37,7 +37,7 @@ export function createCoachViews(context: () => ViewContext) {
                 <p>
                   {coach.loading
                     ? "You can keep training while it loads."
-                    : "Progress, last-set, and next-exercise reviews use saved workout data. Session planning requires a compatible device."}
+                    : "Session plans and reviews use your saved workout data, even without a compatible model."}
                 </p>
               </div>
             ) : (
@@ -86,7 +86,7 @@ export function createCoachViews(context: () => ViewContext) {
                   ))
                 ) : (
                   <div class={"coach-welcome"}>
-                    <h3>{coach.engine ? "Ask about your training" : "Coach unavailable"}</h3>
+                    <h3>{"Ask about your training"}</h3>
                     <p>
                       {
                         "Ask about your progress, last set, or next exercise. Session plans can be edited before you start them."
@@ -103,11 +103,16 @@ export function createCoachViews(context: () => ViewContext) {
                   <div class={"suggestion"}>
                     <strong>
                       {s.type === "plan"
-                        ? "Proposed session"
+                        ? s.name || "Proposed session"
                         : s.type === "exercise"
                           ? "Next exercise"
                           : `${s.type} suggestion`}
                     </strong>
+                    {s.type === "plan" && s.plannedDate ? (
+                      <p>{`Planned for ${s.plannedDate}`}</p>
+                    ) : (
+                      ""
+                    )}
                     <p>
                       {s.type === "plan"
                         ? s.items

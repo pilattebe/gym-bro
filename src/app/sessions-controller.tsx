@@ -47,10 +47,14 @@ export function createSessionsController(
     render();
   }
 
-  function queueSessionPlan(items: ExercisePlanItem[], name = "Coach session"): GymSession {
+  function queueSessionPlan(
+    items: ExercisePlanItem[],
+    name = "Coach session",
+    plannedDate: string | null = null,
+  ): GymSession {
     const { state: runtime } = context();
     if (runtime.data.gymSessions.length >= 10000) throw new Error("The session queue is full.");
-    const gym = createGymSession(name, items);
+    const gym = createGymSession(name, items, plannedDate);
     runtime.data.gymSessions.push(gym);
     if (!runtime.data.gymSessions.some((session) => session.state === "active")) {
       runtime.data.plan = gym.exercises;

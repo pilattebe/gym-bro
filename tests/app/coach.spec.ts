@@ -22,7 +22,8 @@ test("no_webgpu_voice_fallback_and_allowlist", async ({ app: self, baseURL }) =>
   await expect(self.page.locator(".model-notice")).toContainText("saved workout data");
   await self.page.getByRole("textbox", { name: "Message your coach" }).fill("Plan a session");
   await self.page.getByRole("button", { name: "Send message" }).click();
-  await expect(self.page.locator(".messages")).toContainText("Your workout data isn't uploaded");
+  await expect(self.page.locator(".messages")).toContainText("Full-body session");
+  await expect(self.page.locator(".suggestion")).toContainText("Full-body session");
   const result = await evaluateBrowser<{
     rejected: number;
     context: {
@@ -369,7 +370,7 @@ test("coach_actions_answers_and_silent_mobile_layout", async ({ app: self, baseU
   );
   await expect(self.page.locator(".coach-welcome")).toContainText("Ask about your training");
   for (const [name, answer] of [
-    ["Plan my session", "Session plan based on"],
+    ["Plan my session", "Full-body session"],
     ["Review my progress", "No completed sets"],
     ["Review my last set", "Record a completed set"],
     ["What should I do next?", "Try "],

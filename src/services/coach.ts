@@ -4,6 +4,7 @@ import type { AppData, CoachResult, Exercise } from "../domain/model";
 import { bounds, chronological, localDate, recap } from "../domain/store";
 import { parseCoachResult } from "../domain/validation";
 import { exerciseProgress } from "../domain/progress";
+import { sessionRequest } from "../domain/coach-request";
 
 export const MODEL = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
 export const MODEL_F16 = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
@@ -851,6 +852,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
     kind: string | null = null,
   ): Promise<CoachResult | null> {
     data = { ...data, sessions: chronological(data.sessions) };
+    const request = sessionRequest(message, data, kind === "plan");
     if (/\b(what can i ask|what can you do)\b|^(?:help|hi|hello|hey)[.!? ]*$/i.test(message))
       return {
         message:
@@ -858,7 +860,10 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         savedData: true,
         suggestions: [],
       };
-    if (/(?:explain|what|how).*assist|assist.*(?:mean|work|easier|harder)/i.test(message))
+    if (
+      !request &&
+      /(?:explain|what|how).*assist|assist.*(?:mean|work|easier|harder)/i.test(message)
+    )
       return {
         message:
           "On Assisted Dip and Assisted Pull-Up, the displayed kilograms are assistance. More assistance makes the exercise easier; less makes it harder. Use the increment shown on the machine.",
@@ -866,6 +871,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         suggestions: [],
       };
     if (
+      !request &&
       /\b(next exercise|next machine|what.*(?:do|train).*next|what.*next|after this exercise)\b/i.test(
         message,
       ) &&
@@ -873,6 +879,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
     )
       return this.nextExercise(data);
     if (
+      !request &&
       /\b(progress|how am i doing|review my workout|(?:summari[sz]e|review).*(?:record|results|history))\b/i.test(
         message,
       )
@@ -908,7 +915,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         savedData: true,
       };
     }
-    if (/\b(last set|load|weight)\b/i.test(message) && !/\b(plan|routine)\b/i.test(message)) {
+    if (!request && /\b(last set|load|weight)\b/i.test(message)) {
       const activeId = data.sessions.find((s) => s.id === data.active?.sessionId)?.exerciseId;
       const named =
         data.exercises.find((e) => message.toLowerCase().includes(e.name.toLowerCase())) ||
@@ -920,37 +927,30 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         return {
           message:
             "Record a completed set for this exercise first. I need its actual reps and load before suggesting a weight change.",
+          savedData: true,
           suggestions: [],
         };
       return this.afterSet(data, source.id, set.id);
     }
-    const plan =
-      kind === "plan" ||
-      /\b(plan|routine)\b|(?:build|make|create|suggest|design|prepare).*(?:session|workout)/i.test(
-        message,
-      );
-    const indices = data.exercises.map((e, i) => (e.archived ? -1 : i)).filter((i) => i >= 0);
-    if (!indices.length) throw new Error("Add an exercise before requesting a plan.");
+    const plan = !!request;
+    if (request?.problem) return { message: request.problem, savedData: true, suggestions: [] };
+    const indices =
+      request?.indices ?? data.exercises.map((e, i) => (e.archived ? -1 : i)).filter((i) => i >= 0);
+    if (!indices.length)
+      return {
+        message:
+          "There are no available exercises for that session in your library. Add or restore matching exercises, or choose another muscle group.",
+        savedData: true,
+        suggestions: [],
+      };
     const exerciseAt = (index: number) => {
       const exercise = data.exercises[index];
       if (!exercise) throw new Error("Unknown exercise index rejected.");
       return exercise;
     };
     const index = { type: "integer", enum: indices };
-    let requestText = message.toLowerCase();
-    const requested = [...indices]
-      .sort((a, b) => exerciseAt(b).name.length - exerciseAt(a).name.length)
-      .filter((i) => {
-        const name = exerciseAt(i).name.toLowerCase();
-        if (!requestText.includes(name)) return false;
-        requestText = requestText.replace(name, " ");
-        return true;
-      });
-    const fullBody =
-      /\bfull[- ]body\b/i.test(message) ||
-      !/\b(chest|shoulder|back|leg|arm|core|push|pull|upper|lower)\b/i.test(
-        `${message} ${data.settings.instructions}`,
-      );
+    const requested = request?.requested ?? [];
+    const fullBody = request?.fullBody ?? true;
     const slots = fullBody
       ? (
           [
@@ -982,12 +982,73 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
           .filter((s) => s.indices.length)
       : [];
     const balanced = plan && slots.length >= 2;
+    const finish = (chosen: number[], savedData: boolean): CoachResult => {
+      const movements = new Set<string>();
+      const selected = [...new Set([...requested, ...chosen])]
+        .filter((index) => {
+          const name = exerciseAt(index).name.toLowerCase();
+          const movement = /chest press/.test(name)
+            ? "chest press"
+            : /shoulder press/.test(name)
+              ? "shoulder press"
+              : /pulldown|pull-up/.test(name)
+                ? "vertical pull"
+                : /seated row/.test(name)
+                  ? "row"
+                  : /leg curl/.test(name)
+                    ? "leg curl"
+                    : name;
+          if (movements.has(movement) && !requested.includes(index)) return false;
+          movements.add(movement);
+          return true;
+        })
+        .slice(0, Math.max(5, requested.length));
+      return checkSuggestions(
+        {
+          message: `${request?.name || "Session"}${request?.plannedDate ? ` for ${request.plannedDate}` : ""}: ${selected.map((index) => exerciseAt(index).name).join(", ")}. Review the exercises and saved settings below before accepting.`,
+          savedData,
+          suggestions: [
+            {
+              type: "plan",
+              name: request?.name || "Coach session",
+              plannedDate: request?.plannedDate ?? null,
+              items: selected.map((index) => {
+                const exercise = exerciseAt(index);
+                return {
+                  exerciseId: exercise.id,
+                  sets: suggestedSets(data, exercise.id),
+                  target: exercise.target,
+                  load: exercise.load,
+                  rest: exercise.rest,
+                };
+              }),
+            },
+          ],
+        },
+        data.exercises,
+      );
+    };
+    const fallback = () =>
+      finish(
+        balanced
+          ? [
+              ...slots.map((slot) => slot.indices[0]!),
+              ...indices.filter((index) =>
+                ["Arms & Bodyweight Assist", "Core"].includes(exerciseAt(index).group),
+              ),
+            ]
+          : indices,
+        true,
+      );
     if (!this.engine)
-      return {
-        message:
-          "Session planning is unavailable on this device. You can still review your progress, last set, or next exercise using saved workout data. Your workout data isn't uploaded.",
-        suggestions: [],
-      };
+      return plan
+        ? fallback()
+        : {
+            message:
+              "I can plan a session for a muscle group and date, review your progress or last set, or suggest your next exercise. For example: “Plan legs for next Friday.” Your workout data stays on this device.",
+            savedData: true,
+            suggestions: [],
+          };
     const extras = indices.filter(
       (i) => !["Chest & Shoulders", "Back", "Legs & Glutes"].includes(exerciseAt(i).group),
     );
@@ -1004,7 +1065,7 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         : object({
             items: {
               type: "array",
-              minItems: 1,
+              minItems: Math.min(3, indices.length),
               maxItems: 5,
               items: object({ exerciseIndex: index }),
             },
@@ -1015,21 +1076,34 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
             enum: ["help", "assistance", "progress", "last_set", "next", "plan", "unsupported"],
           },
         });
-    const result = await this.infer(
-      [
-        {
-          role: "system",
-          content: `${RULES}\n${plan ? "Choose 3-5 nonredundant exercise indices. For a full-body session include chest/shoulders, back and legs. Respect requested focus/exercises. Saved numeric preferences are applied by the app, not invented by you." : "Classify the question into a supported action: help, assistance explanation, recorded progress, last_set load review, next exercise, or session plan. Use unsupported for general fitness advice, diagnoses or requests outside these actions. Never invent an answer."}`,
-        },
-        ...(plan ? [{ role: "user" as const, content: JSON.stringify(promptContext(data)) }] : []),
-        ...(plan
-          ? data.conversation.slice(-2).map((m) => ({ role: m.role, content: m.content }))
-          : []),
-        { role: "user", content: message },
-      ],
-      schema,
-      plan ? 768 : 80,
-    );
+    let result: Record<string, unknown> | null;
+    try {
+      result = await this.infer(
+        [
+          {
+            role: "system",
+            content: `${RULES}\n${plan ? "Choose 3-5 nonredundant exercise indices. For a full-body session include chest/shoulders, back and legs. Respect requested focus/exercises. Saved numeric preferences are applied by the app, not invented by you." : "Classify the question into a supported action: help, assistance explanation, recorded progress, last_set load review, next exercise, or session plan. Use unsupported for general fitness advice, diagnoses or requests outside these actions. Never invent an answer."}`,
+          },
+          ...(plan
+            ? [
+                {
+                  role: "user" as const,
+                  content: JSON.stringify({ ...promptContext(data), eligibleIndices: indices }),
+                },
+              ]
+            : []),
+          ...(plan
+            ? data.conversation.slice(-2).map((m) => ({ role: m.role, content: m.content }))
+            : []),
+          { role: "user", content: message },
+        ],
+        schema,
+        plan ? 768 : 80,
+      );
+    } catch (error) {
+      if (plan) return fallback();
+      throw error;
+    }
     if (!result) return null;
     if (!plan) {
       const actions: Record<string, string> = {
@@ -1041,48 +1115,46 @@ Recent sets at this load: ${p.recent.map((s) => `${s.reps.length}/${s.target}`).
         plan: "Plan my session",
       };
       const action = typeof result.intent === "string" ? actions[result.intent] : undefined;
-      if (action) return this.ask(action, data);
+      if (result.intent === "plan") return this.ask(message, data, "plan");
+      if (action && (result.intent !== "assistance" || /\bassist(?:ed|ance)?\b/i.test(message))) {
+        const answer = await this.ask(action, data);
+        return answer ? { ...answer, savedData: answer.savedData ?? true } : null;
+      }
       return {
         message:
-          "I can plan a session, summarize your progress, review your last set, explain assisted-machine loads, or suggest an exercise. I can't assess technique or diagnose pain.",
+          "Tell me the muscle group and day you'd like to train, or ask me to review your progress, last set, or next exercise. I can't assess technique or diagnose pain.",
+        savedData: true,
         suggestions: [],
       };
     }
-    const chosen = [
-      ...requested,
-      ...(balanced
-        ? [
-            ...slots.map((s) => z.number().int().parse(result[s.key])),
-            ...z.array(z.number().int()).parse(result.extras),
-          ]
-        : z
-            .array(z.object({ exerciseIndex: z.number().int() }))
-            .parse(result.items)
-            .map((i) => i.exerciseIndex)),
-    ];
-    if (chosen.some((i) => !indices.includes(i)))
-      throw new Error("Unknown exercise index rejected.");
-    return checkSuggestions(
-      {
-        message: "Session plan based on your saved loads, rep targets, and rest times.",
-        suggestions: [
-          {
-            type: "plan",
-            items: [...new Set(chosen)].map((i) => {
-              const e = exerciseAt(i);
-              return {
-                exerciseId: e.id,
-                sets: suggestedSets(data, e.id),
-                target: e.target,
-                load: e.load,
-                rest: e.rest,
-              };
-            }),
-          },
-        ],
-      },
-      data.exercises,
-    );
+    let chosen: number[];
+    try {
+      chosen = [
+        ...requested,
+        ...(balanced
+          ? [
+              ...slots.map((s) => z.number().int().parse(result[s.key])),
+              ...z.array(z.number().int()).parse(result.extras),
+            ]
+          : z
+              .array(z.object({ exerciseIndex: z.number().int() }))
+              .parse(result.items)
+              .map((i) => i.exerciseIndex)),
+      ];
+    } catch {
+      return fallback();
+    }
+    if (
+      balanced &&
+      (slots.some((slot) => !slot.indices.includes(z.number().int().parse(result[slot.key]))) ||
+        !z
+          .array(z.number().int())
+          .parse(result.extras)
+          .every((index) => extras.includes(index)))
+    )
+      return fallback();
+    if (!chosen.length || chosen.some((i) => !indices.includes(i))) return fallback();
+    return finish(chosen, false);
   }
   async nextExercise(data: AppData, sessionId?: string): Promise<CoachResult | null> {
     const { candidates, planned } = nextExerciseOptions(data);
